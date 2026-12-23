@@ -437,6 +437,133 @@ def gen_settings_sidebar_nav(n: int, rng: random.Random, prefix: str) -> List[Fu
     return out
 
 
+def gen_short_positive_decide(n: int, rng: random.Random, prefix: str) -> List[FusedSample]:
+    """Positive short 2-3 word NextStep decide() queries so short queries are balanced
+    against absent_short_query (breaks spurious 'short query => decline' shortcut!).
+    Grouped per shared screen for high KV-cache hit rate.
+    """
+    out: List[FusedSample] = []
+    groups = [
+        (
+            "Reminders",
+            [
+                _el("AXTextField", "Search"),
+                _el("AXRow", "Today"),
+                _el("AXRow", "Scheduled"),
+                _el("AXRow", "Dentist"),
+                _el("AXRow", "Buy groceries"),
+                _el("AXCheckBox", "Mark as completed"),
+                _el("AXButton", "Add Reminder"),
+                _el("AXButton", "Info"),
+            ],
+            [
+                ("mark as completed", 5),
+                ("mark completed", 5),
+                ("complete reminder", 5),
+                ("add reminder", 6),
+            ],
+        ),
+        (
+            "Finder",
+            [
+                _el("AXMenuBarItem", "File"),
+                _el("AXMenuBarItem", "Edit"),
+                _el("AXMenuBarItem", "View"),
+                _el("AXMenuBarItem", "Go"),
+                _el("AXMenuBarItem", "Window"),
+                _el("AXMenuBarItem", "Help"),
+                _el("AXButton", "Back"),
+                _el("AXButton", "Share"),
+                _el("AXTextField", "Search"),
+                _el("AXRow", "Documents"),
+                _el("AXRow", "Downloads"),
+                _el("AXRow", "Old receipts.zip"),
+                _el("AXRow", "Budget.xlsx"),
+            ],
+            [
+                ("move file trash", 0),
+                ("move to trash", 0),
+                ("trash file", 0),
+                ("new folder", 0),
+            ],
+        ),
+        (
+            "Mail",
+            [
+                _el("AXRow", "Inbox"),
+                _el("AXRow", "Archive"),
+                _el("AXRow", "Trash"),
+                _el("AXButton", "Reply"),
+                _el("AXButton", "Forward"),
+                _el("AXButton", "Archive"),
+                _el("AXButton", "Delete"),
+                _el("AXButton", "Compose"),
+            ],
+            [
+                ("archive email", 5),
+                ("reply email", 3),
+                ("delete email", 6),
+                ("forward email", 4),
+            ],
+        ),
+        (
+            "Safari",
+            [
+                _el("AXButton", "Go back"),
+                _el("AXButton", "Reload this page"),
+                _el("AXButton", "New Tab"),
+                _el("AXButton", "Load more"),
+                _el("AXButton", "Save"),
+                _el("AXButton", "Continue"),
+                _el("AXButton", "Add to Cart"),
+            ],
+            [
+                ("load more", 3),
+                ("save form", 4),
+                ("click continue", 5),
+                ("add to cart", 6),
+            ],
+        ),
+    ]
+    for i in range(n):
+        app, els, pairs = groups[(i // 4) % len(groups)]
+        query, tidx = pairs[i % len(pairs)]
+        out.append(_make_sample(f"{prefix}_pos_{i}", "short_positive_decide", app, els, query, tidx, rng=None))
+    return out
+
+
+def gen_sequential_first_step(n: int, rng: random.Random, prefix: str) -> List[FusedSample]:
+    """Two-part requests ('Turn off A and B', 'Select A and click B') -> always pick FIRST item A first!"""
+    out: List[FusedSample] = []
+    panes = ["Wi-Fi", "Bluetooth", "AirDrop", "Notifications", "Sound", "Focus", "Dark Mode", "Location Services"]
+    els_settings = [_el("AXTextField", "Search")] + [_el("AXRow", p) for p in panes] + [_el("AXButton", "Done")]
+    els_form = [
+        _el("AXRadioButton", "Express shipping"),
+        _el("AXRadioButton", "Standard shipping"),
+        _el("AXCheckBox", "Gift wrap"),
+        _el("AXCheckBox", "Email receipt"),
+        _el("AXButton", "Continue"),
+        _el("AXButton", "Save"),
+    ]
+    for i in range(n):
+        if i % 2 == 0:
+            a_idx = i % len(panes)
+            b_idx = (a_idx + 1 + (i // len(panes)) % 3) % len(panes)
+            act = rng.choice(["Turn off", "Turn on", "Disable", "Enable"])
+            task = f"{act} {panes[a_idx]} and {panes[b_idx]}"
+            out.append(_make_sample(f"{prefix}_seq_{i}", "sequential_first_step", "System Settings", els_settings, task, 1 + a_idx, rng=None))
+        else:
+            choices = [
+                ("Select express shipping and then click Continue", 0),
+                ("Choose standard shipping and click Save", 1),
+                ("Check gift wrap and click Continue", 2),
+                ("Enable email receipt and click Save", 3),
+            ]
+            task, tidx = choices[(i // 2) % len(choices)]
+            out.append(_make_sample(f"{prefix}_seq_{i}", "sequential_first_step", "Safari", els_form, task, tidx, rng=None))
+    return out
+
+
 def gen_menu_bar_workflow(n: int, rng: random.Random, prefix: str) -> List[FusedSample]:
     """File/Edit menu bar clicks when action is inside menu + open AXMenuItem + Shortcut role lists."""
     out: List[FusedSample] = []
@@ -637,6 +764,8 @@ def main() -> None:
     new_train.extend(gen_indirect_app_open(80, rng_train, "v7tr", manifest_path))
     new_train.extend(gen_answer_from_image(48, rng_train, "v7tr"))
     new_train.extend(gen_settings_sidebar_nav(64, rng_train, "v7tr"))
+    new_train.extend(gen_short_positive_decide(80, rng_train, "v7tr"))
+    new_train.extend(gen_sequential_first_step(48, rng_train, "v7tr"))
     # Add shuffled-order twins for 25% of click-target samples to lock in order invariance
     twins = [
         shuffle_sample(s, seed=77000 + idx)
@@ -657,6 +786,8 @@ def main() -> None:
     eval_samples.extend(gen_indirect_app_open(16, rng_eval, "v7ev", None))
     eval_samples.extend(gen_answer_from_image(12, rng_eval, "v7ev"))
     eval_samples.extend(gen_settings_sidebar_nav(16, rng_eval, "v7ev"))
+    eval_samples.extend(gen_short_positive_decide(16, rng_eval, "v7ev"))
+    eval_samples.extend(gen_sequential_first_step(12, rng_eval, "v7ev"))
     save_samples(eval_samples, out_eval_path)
     print(f"Saved {len(eval_samples)} disjoint multi-step eval samples -> {out_eval_path}")
 
