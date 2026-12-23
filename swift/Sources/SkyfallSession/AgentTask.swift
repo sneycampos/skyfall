@@ -241,6 +241,8 @@ extension RealSession {
                 )
             }
             return await picture(of: call.app, limits: limits)
+        case .batch:
+            return await runBatch(call, settings: settings, memory: memory, limits: limits)
         case .click, .type, .press, .scroll, .drag, .open:
             guard settings.access == .act, !limits.readsOnly else {
                 return AgentReply(
@@ -288,6 +290,101 @@ extension RealSession {
         }
     }
 
+    private static let allowedBatchActions: Set<String> = ["open", "click", "type", "press", "scroll", "look"]
+
+    private func runBatch(
+        _ call: AgentCall, settings: AgentSettings, memory: AgentMemory, limits: AgentLimits
+    ) async -> AgentReply {
+        guard let steps = call.steps, !steps.isEmpty, steps.count <= 20 else {
+            return AgentReply("Give between 1 and 20 steps in `steps`.", isError: true)
+        }
+        for (idx, item) in steps.enumerated() {
+            guard Self.allowedBatchActions.contains(item.action) else {
+                return AgentReply(
+                    "Step \(idx + 1) has unsupported action \u{201C}\(item.action)\u{201D}. Allowed: open, click, type, press, scroll, look.",
+                    isError: true
+                )
+            }
+        }
+        let hasActionStep = steps.contains { $0.action != "look" }
+        if hasActionStep {
+            guard settings.access == .act, !limits.readsOnly else {
+                return AgentReply(
+                    "The person lets \(limits.readsOnly ? "this agent" : "coding agents") read the screen only (Skyfall, Settings \u{203A} Agents).",
+                    isError: true
+                )
+            }
+        }
+
+        var completed: [String] = []
+        var lastLookText: String?
+        for (idx, item) in steps.enumerated() {
+            if Task.isCancelled {
+                let prefix = completed.isEmpty ? "" : "Completed \(completed.count)/\(steps.count) steps:\n" + completed.joined(separator: "\n") + "\n"
+                return AgentReply(prefix + "Stopped at step \(idx + 1)/\(steps.count).", isError: true)
+            }
+            if item.action == "look" {
+                let lookReply = await look(at: item.app, find: item.find, memory: memory, limits: limits)
+                if lookReply.isError {
+                    let prefix = completed.isEmpty ? "" : "Completed \(completed.count)/\(steps.count) steps:\n" + completed.joined(separator: "\n") + "\n"
+                    return AgentReply(prefix + "Step \(idx + 1)/\(steps.count) (look) failed: \(lookReply.text)", isError: true)
+                }
+                completed.append("\(idx + 1). Look" + (item.app.map { " at \($0)" } ?? ""))
+                lastLookText = lookReply.text
+                continue
+            }
+            guard !isSystemPromptShowing() else {
+                let prefix = completed.isEmpty ? "" : "Completed \(completed.count)/\(steps.count) steps:\n" + completed.joined(separator: "\n") + "\n"
+                return AgentReply(prefix + "Step \(idx + 1)/\(steps.count) (\(item.action)) paused: \(promptNotice)", isError: true)
+            }
+            guard let tool = AgentCall.Tool(rawValue: item.action) else {
+                return AgentReply("Step \(idx + 1) has invalid action \u{201C}\(item.action)\u{201D}.", isError: true)
+            }
+            var subcall = AgentCall(
+                tool: tool, client: call.client, app: item.app, find: item.find,
+                session: call.session, folder: call.folder
+            )
+            subcall.url = item.url
+            subcall.id = item.id
+            subcall.text = item.text
+            subcall.submit = item.submit
+            subcall.replace = item.replace
+            subcall.keys = item.keys
+            subcall.direction = item.direction
+            subcall.amount = item.amount
+
+            let agent: AgentTask
+            do {
+                agent = try await step(for: subcall, settings: settings, memory: memory)
+            } catch {
+                let reason = (error as? Refusal)?.text ?? "\(error)"
+                let prefix = completed.isEmpty ? "" : "Completed \(completed.count)/\(steps.count) steps:\n" + completed.joined(separator: "\n") + "\n"
+                return AgentReply(prefix + "Step \(idx + 1)/\(steps.count) (\(item.action)) failed: \(reason)", isError: true)
+            }
+            let reply = await run(agent)
+            if reply.isError {
+                let prefix = completed.isEmpty ? "" : "Completed \(completed.count)/\(steps.count) steps:\n" + completed.joined(separator: "\n") + "\n"
+                return AgentReply(prefix + "Step \(idx + 1)/\(steps.count) (\(agent.title)) failed: \(reply.text)", isError: true)
+            }
+            memory.note(agent.title)
+            completed.append("\(idx + 1). \(agent.title)")
+            lastLookText = nil
+        }
+
+        var parts = ["Completed \(steps.count)/\(steps.count) steps:\n" + completed.joined(separator: "\n")]
+        if call.lookAfter == true {
+            let lookReply = await look(at: nil, find: call.findAfter, memory: memory, limits: limits)
+            parts.append(lookReply.text)
+        } else if let lastLookText {
+            parts.append(lastLookText)
+        } else if let place = placeInFront(await agentTarget(), limits: limits) {
+            parts.append(place)
+        }
+        var finalReply = AgentReply(parts.joined(separator: "\n\n"), isError: false)
+        finalReply.what = "Ran \(steps.count) steps"
+        return finalReply
+    }
+
     /// What a call asks for, as steps on controls the agent was shown.
     private func step(for call: AgentCall, settings: AgentSettings, memory: AgentMemory) async throws -> AgentTask {
         let front = await agentTarget()
@@ -333,10 +430,14 @@ extension RealSession {
                 throw Refusal("The text has control characters in it. Use `press` for keys.")
             }
             let submits = call.submit == true
+            let replaces = call.replace == true
             let isSecret = element.role == SECURE_TEXT_ROLE
             let shown = isSecret ? "a password" : "\u{201C}\(text.prefix(60))\(text.count > 60 ? "\u{2026}" : "")\u{201D}"
             title = "Type \(shown) in \u{201C}\(element.label)\u{201D}" + (submits ? " and press Return" : "")
-            plan = [.type(text: text, into: element)]
+            let prefix: [PlannedAction] = replaces
+                ? [.click(element: element, x: element.center.x, y: element.center.y), .press(KeyCombo(modifiers: ["cmd"], key: "a"))]
+                : []
+            plan = prefix + [.type(text: text, into: element)]
                 + (submits ? [.press(KeyCombo(modifiers: [], key: "return"))] : [])
         case .press:
             guard let combo = call.keys.flatMap(agentKeys) else {
@@ -363,7 +464,7 @@ extension RealSession {
             plan = [.drag(lines: lines, on: element)]
         case .open:
             (title, plan) = try opening(call)
-        case .look, .screenshot, .stop, .connect:
+        case .look, .batch, .screenshot, .stop, .connect:
             throw Refusal("Nothing to do.")
         }
         return AgentTask(

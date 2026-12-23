@@ -65,8 +65,9 @@ private func call(_ id: Int, _ tool: String, _ arguments: String = "{}") -> Stri
     @Test("There is a tool to read, one to act and one to stop, and none to approve")
     func tools() {
         #expect(AgentRelay.tools.compactMap { $0["name"] as? String } == [
-            "look", "click", "type", "press", "scroll", "drag", "open", "screenshot", "stop",
+            "look", "click", "type", "press", "scroll", "drag", "open", "batch", "screenshot", "stop",
         ])
+        #expect(AgentRelay.instructions.contains("batch"))
     }
 
     @Test("Bad messages get an error and nothing breaks", arguments: [
@@ -74,6 +75,7 @@ private func call(_ id: Int, _ tool: String, _ arguments: String = "{}") -> Stri
         (#"{"jsonrpc":"2.0","id":1,"method":"resources/list"}"#, -32601),
         (call(1, "approve"), -32602), (call(1, "connect"), -32602), (call(1, "act"), -32602),
         (call(1, "click"), -32602), (call(1, "type", #"{"id":"e1"}"#), -32602), (call(1, "press", #"{"keys":""}"#), -32602),
+        (call(1, "batch"), -32602),
     ])
     func errors(line: String, code: Int) {
         let (relay, lines) = makeRelay(socketURL())
@@ -908,5 +910,67 @@ private func call(_ id: Int, _ tool: String, _ arguments: String = "{}") -> Stri
         #expect(AgentSettings.load(from: defaults).asksSecondOpinion)
         AgentSettings(asksSecondOpinion: false).save(to: defaults)
         #expect(!AgentSettings.load(from: defaults).asksSecondOpinion)
+    }
+
+    @Test("Batch forwards steps, replace flag, and look_after over the socket")
+    func batchForwarding() async throws {
+        final class Box: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: AgentCall?
+            func set(_ call: AgentCall) { lock.lock(); value = call; lock.unlock() }
+            func get() -> AgentCall? { lock.lock(); defer { lock.unlock() }; return value }
+        }
+        let url = socketURL()
+        let received = Box()
+        let server = AgentServer(url: url) { call in
+            if call.tool == .connect {
+                while !Task.isCancelled { try? await Task.sleep(for: .seconds(60)) }
+                return AgentReply("")
+            }
+            received.set(call)
+            return AgentReply("Completed 2/2 steps")
+        }
+        #expect(server.start())
+        defer { server.stop() }
+
+        let (relay, lines) = makeRelay(url)
+        relay.receive(call(1, "batch", #"{"steps":[{"action":"open","app":"Notes"},{"action":"type","id":"e1","text":"hi","replace":true,"submit":true}],"look_after":true,"find_after":"hi"}"#))
+        let answer = try await lines.answer(1)
+        #expect(!answer.isError)
+        #expect(answer.text.contains("Completed 2/2"))
+        let forwarded = try #require(received.get())
+        #expect(forwarded.tool == .batch)
+        #expect(forwarded.lookAfter == true)
+        #expect(forwarded.findAfter == "hi")
+        #expect(forwarded.steps?.count == 2)
+        #expect(forwarded.steps?[0].action == "open")
+        #expect(forwarded.steps?[0].app == "Notes")
+        #expect(forwarded.steps?[1].action == "type")
+        #expect(forwarded.steps?[1].replace == true)
+        #expect(forwarded.steps?[1].submit == true)
+    }
+
+    @Test("Batch rejects empty, oversized, and unsupported actions before acting")
+    func batchValidation() async {
+        let session = RealSession(micEnabled: false, modelsRoot: nil)
+        let settings = AgentSettings(isOn: true, access: .act, asksForEachApp: false, takesPictures: false, asksSecondOpinion: false)
+
+        var empty = AgentCall(tool: .batch, client: "test")
+        empty.steps = []
+        let rEmpty = await session.answer(empty, settings: settings)
+        #expect(rEmpty.isError)
+        #expect(rEmpty.text.contains("1 and 20"))
+
+        var bad = AgentCall(tool: .batch, client: "test")
+        bad.steps = [AgentBatchStep(action: "approve")]
+        let rBad = await session.answer(bad, settings: settings)
+        #expect(rBad.isError)
+        #expect(rBad.text.contains("unsupported action"))
+
+        var lookOnly = AgentCall(tool: .batch, client: "test")
+        lookOnly.steps = [AgentBatchStep(action: "type", id: "e1", text: "hi")]
+        let rReadOnly = await session.answer(lookOnly, settings: AgentSettings(isOn: true, access: .look))
+        #expect(rReadOnly.isError)
+        #expect(rReadOnly.text.contains("read the screen only"))
     }
 }

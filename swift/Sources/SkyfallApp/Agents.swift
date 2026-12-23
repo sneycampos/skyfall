@@ -115,6 +115,7 @@ final class AgentsModel: ObservableObject {
         case .drag: "Draw"
         case .screenshot: "Take a picture of \(call.app.map { String($0.prefix(40)) } ?? "the app in front")"
         case .open: "Open \((call.app ?? call.url ?? "").prefix(60))"
+        case .batch: "Run \(call.steps?.count ?? 0) steps"
         case .stop, .connect: ""
         }
     }
