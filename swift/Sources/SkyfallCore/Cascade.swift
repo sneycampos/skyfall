@@ -737,20 +737,22 @@ func visionSource(args: ActArgs, timings: inout Timings) throws -> VisionSource 
         timings.captureMs = elapsedMsPublic(captureStarted)
         return VisionSource(path: image, display: display, origin: (0, 0), captureDir: nil)
     }
-    let screen = targetDisplay(
-        pid: NSWorkspace.shared.frontmostApplication?.processIdentifier
-    )
-    let (path, dir) = try captureJPEG(maxWidth: VISION_MAX_WIDTH, display: screen)
+    let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+    let screen = targetDisplay(pid: pid)
+    let frontWindow = pid.flatMap { frontWindowFrame(pid: $0) }
+    let captured = try captureJPEG(maxWidth: VISION_MAX_WIDTH, display: screen, cropTo: frontWindow)
     timings.captureMs = elapsedMsPublic(captureStarted)
     return VisionSource(
-        path: path, display: try displayPoints(screen),
-        origin: (screen.x, screen.y), captureDir: dir
+        path: captured.path, display: captured.size,
+        origin: captured.origin, captureDir: captured.dir
     )
 }
 
 /// The target's place when its name is written on the screen, on the model's
 /// 0-1000 grid. Only the front window counts: the same word may be in others.
-func writtenTarget(_ phrase: String, source: VisionSource, timings: inout Timings) -> GroundPoint? {
+func writtenTarget(
+    _ phrase: String, source: VisionSource, visionCache: VisionCache? = nil, timings: inout Timings
+) -> GroundPoint? {
     let started = DispatchTime.now()
     defer { timings.readTextMs = elapsedMsPublic(started) }
     var area: CGRect?
@@ -763,7 +765,18 @@ func writtenTarget(_ phrase: String, source: VisionSource, timings: inout Timing
             width: window.width / source.display.0, height: window.height / source.display.1
         )
     }
-    guard let line = lineSaying(phrase, in: readScreenText(source.path), area: area) else { return nil }
+    let lines: [ScreenLine]
+    if let visionCache, let imageKey = VisionCache.imageKey(imagePath: source.path) {
+        if let cached = visionCache.ocrLines(forImageKey: imageKey) {
+            lines = cached
+        } else {
+            lines = readScreenText(source.path)
+            visionCache.storeOcrLines(lines, forImageKey: imageKey)
+        }
+    } else {
+        lines = readScreenText(source.path)
+    }
+    guard let line = lineSaying(phrase, in: lines, area: area) else { return nil }
     return GroundPoint(
         y: Int64((line.frame.midY * 1000).rounded()), x: Int64((line.frame.midX * 1000).rounded()),
         raw: "text: \(line.text)"
@@ -1733,14 +1746,18 @@ func routeTurn(
         }
         if namesVisibleTarget(args.task), !args.noVision {
             let source = try visionSource(args: args, timings: &timings)
-            let groundKey = try VisionCache.key(imagePath: source.path, target: phrase)
+            let groundKey = try args.visionCache.map { _ in
+                try VisionCache.key(imagePath: source.path, target: phrase)
+            }
             let point: GroundPoint
-            if let cached = args.visionCache?.ground(groundKey) {
+            if let groundKey, let cached = args.visionCache?.ground(groundKey) {
                 // The screen region is unchanged: reuse the grounding.
                 point = cached
-            } else if let written = writtenTarget(phrase, source: source, timings: &timings) {
+            } else if let written = writtenTarget(
+                phrase, source: source, visionCache: args.visionCache, timings: &timings
+            ) {
                 point = written
-                args.visionCache?.storeGround(groundKey, point)
+                if let groundKey { args.visionCache?.storeGround(groundKey, point) }
             } else {
                 let groundStarted = DispatchTime.now()
                 do {
@@ -1756,7 +1773,7 @@ func routeTurn(
                     )
                 }
                 timings.groundMs = elapsedMsPublic(groundStarted)
-                args.visionCache?.storeGround(groundKey, point)
+                if let groundKey { args.visionCache?.storeGround(groundKey, point) }
             }
             let local = gridToPoints(y: point.y, x: point.x, width: source.display.0, height: source.display.1)
             let clickX = source.origin.0 + local.x
@@ -1993,16 +2010,18 @@ func routeTurn(
             return blind
         }
         let source = try visionSource(args: args, timings: &timings)
-        let answerKey = try VisionCache.key(imagePath: source.path, target: args.task)
+        let answerKey = try args.visionCache.map { _ in
+            try VisionCache.key(imagePath: source.path, target: args.task)
+        }
         let answer: AnswerResult
-        if let cached = args.visionCache?.answer(answerKey) {
+        if let answerKey, let cached = args.visionCache?.answer(answerKey) {
             // The screen region is unchanged: reuse the answer.
             answer = cached
         } else {
             answer = try model.answer(image: source.path, question: args.task, progress: args.answerProgress)
             timings.answerMs = answer.totalMs
             timings.firstTextMs = elapsedMsPublic(totalStarted) - answer.totalMs + answer.firstTokenMs
-            args.visionCache?.storeAnswer(answerKey, answer)
+            if let answerKey { args.visionCache?.storeAnswer(answerKey, answer) }
         }
         if let dir = source.captureDir { try? FileManager.default.removeItem(at: dir) }
         var result = baseDecision(
