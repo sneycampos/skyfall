@@ -50,6 +50,14 @@ private let synonymGroups: [String: Set<Int>] = {
 let rankingStopWords: Set<String> = STOP_WORDS.union([
     "to", "of", "in", "on", "for", "and", "it", "me", "this", "that", "with", "is", "at",
     "please", "click", "press", "tap",
+    // Portuguese filler and action words.
+    "clica", "clique", "clicar", "abre", "abrir", "aperta", "aperte",
+    "toca", "toque", "seleciona", "selecione",
+    "no", "na", "nos", "nas", "do", "da", "dos", "das",
+    "em", "para", "pra", "por",
+    "um", "uma", "uns", "umas", "o", "a", "os", "as",
+    "de", "e", "ou", "com", "esse", "essa", "este", "esta",
+    "botao", "botão", "buttom", "video", "vídeo", "pagina", "página", "tela",
 ])
 
 /// How well a label answers the request's words: shared words first, then
@@ -70,19 +78,11 @@ func labelScore(_ label: String, taskWords: Set<String>) -> Int {
     return score
 }
 
-/// Rank a screen for one request. `top` fits the decide prompt with ids
-/// reassigned; `overflow` is everything else, still ranked. Fields get a
-/// small bonus: a typing or search request rarely names the field it needs.
-public func screenCandidates(
-    _ elements: [Element], task: String
-) -> (top: [Element], overflow: [Element]) {
-    let ids = elementIds()
-    guard elements.count > maxModelIds else {
-        return (withIds(elements, ids), [])
-    }
+/// Elements ranked for one request without reassigning ids or truncating.
+func rankedElements(_ elements: [Element], task: String) -> [Element] {
     let taskWords = Set(words(task)).subtracting(rankingStopWords)
     let displays = activeDisplays()
-    let ranked = elements.enumerated().map { index, element in
+    return elements.enumerated().map { index, element in
         let center = element.center
         let onScreen = displays.isEmpty
             || displays.contains { $0.contains(x: center.x, y: center.y) }
@@ -98,6 +98,19 @@ public func screenCandidates(
         if a.usable != b.usable { return a.usable > b.usable }
         return a.index < b.index
     }.map(\.element)
+}
+
+/// Rank a screen for one request. `top` fits the decide prompt with ids
+/// reassigned; `overflow` is everything else, still ranked. Fields get a
+/// small bonus: a typing or search request rarely names the field it needs.
+public func screenCandidates(
+    _ elements: [Element], task: String
+) -> (top: [Element], overflow: [Element]) {
+    let ids = elementIds()
+    guard elements.count > maxModelIds else {
+        return (withIds(elements, ids), [])
+    }
+    let ranked = rankedElements(elements, task: task)
     return (
         withIds(Array(ranked.prefix(maxModelIds)), ids),
         Array(ranked.dropFirst(maxModelIds))

@@ -109,17 +109,25 @@ public func requestNamesElement(task: String, element: Element) -> Bool {
 /// Nouns that name something visible but not in the accessibility tree:
 /// a click miss on these grounds with vision instead of asking.
 public let VISIBLE_TARGET_NOUNS: Set<String> = [
-    "photo", "picture", "image", "icon", "banner", "video", "thumbnail",
+    "photo", "picture", "image", "icon", "banner", "video", "vídeo", "thumbnail",
     "avatar", "wallpaper", "logo", "screenshot", "chart", "graph", "button",
+    "botao", "botão", "buttom",
     // Menu bar items often carry no AX label at all (the Apple menu), so
     // vision grounding is the only way to click them.
     "menu",
 ]
 
-/// True when the request's object is something only vision can see.
+/// Portuguese click verbs that name an explicit screen target request.
+public let PORTUGUESE_CLICK_VERBS: Set<String> = [
+    "clica", "clique", "clicar", "aperta", "aperte", "toca", "toque",
+]
+
+/// True when the request's object is something only vision can see or an
+/// explicit Portuguese click request.
 public func namesVisibleTarget(_ task: String) -> Bool {
     let taskWords = Set(words(task))
     for noun in VISIBLE_TARGET_NOUNS where taskWords.contains(noun) { return true }
+    for verb in PORTUGUESE_CLICK_VERBS where taskWords.contains(verb) { return true }
     return false
 }
 

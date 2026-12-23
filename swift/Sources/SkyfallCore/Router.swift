@@ -66,6 +66,20 @@ public func routerSummary(_ elements: [Element], maxItems: Int = 48, maxChars: I
     return lines.joined(separator: "; ")
 }
 
+/// Router summary that preserves raw order on small windows for KV-cache reuse
+/// and task-ranks dense windows so deep-page controls stay visible to the router.
+public func smartRouterSummary(
+    _ elements: [Element], task: String, maxItems: Int = 48, maxChars: Int = 1400
+) -> String {
+    guard elements.count > maxItems else {
+        return routerSummary(elements, maxItems: maxItems, maxChars: maxChars)
+    }
+    return routerSummary(
+        rankedElements(elements, task: task),
+        maxItems: maxItems, maxChars: maxChars
+    )
+}
+
 /// The route's follow-up prompt: one short line of answer, appended to the
 /// router prefix's turns.
 public func routePrompt(_ route: Route, task: String, summary: String) -> String {

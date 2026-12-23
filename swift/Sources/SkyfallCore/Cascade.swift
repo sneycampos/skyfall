@@ -1608,7 +1608,7 @@ private func decideStages(
     // non-click routes never pay a wasted prefill.
 
     // Stage 2: the router - one short call, then the route's turn.
-    let summary = routerSummary(elements)
+    let summary = smartRouterSummary(elements, task: args.task)
     let routerStarted = DispatchTime.now()
     do {
         _ = try activeModel.prepareRouter(appName: frontApp?.name, summary: summary)
@@ -1651,6 +1651,13 @@ private func decideStages(
                 fallback.note = note
                 fallback.route = route?.rawValue
                 return finish(fallback, totalStarted: totalStarted, frontAppName: frontApp?.name)
+            }
+            if namesVisibleTarget(args.task), !args.noVision {
+                return try routeTurn(
+                    .click, activeModel, args: args, elements: elements,
+                    modelElements: modelElements, phrase: phrase, summary: summary,
+                    note: note, timings: &timings, frontApp: frontApp, totalStarted: totalStarted
+                )
             }
             var result = baseDecision(
                 task: args.task, stage: .model, element: nil, click: nil, p: nil,
@@ -1951,6 +1958,13 @@ func routeTurn(
                 result.actions = [.open(app: app)]
                 return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
             }
+            if isQuestionRequest(args.task) {
+                return try routeTurn(
+                    .answer, model, args: args, elements: elements,
+                    modelElements: modelElements, phrase: phrase, summary: summary,
+                    note: note, timings: &timings, frontApp: frontApp, totalStarted: totalStarted
+                )
+            }
             return ask("Which app did you mean?")
         }
         var names = openNameTokens(rest)
@@ -1984,6 +1998,12 @@ func routeTurn(
         result.route = route.rawValue
         if firstUnresolved == nil, !apps.isEmpty {
             result.actions = apps.map { .open(app: $0) }
+        } else if isQuestionRequest(args.task) {
+            return try routeTurn(
+                .answer, model, args: args, elements: elements,
+                modelElements: modelElements, phrase: phrase, summary: summary,
+                note: note, timings: &timings, frontApp: frontApp, totalStarted: totalStarted
+            )
         } else {
             return ask(unsureQuestion(args.task))
         }
@@ -2111,6 +2131,26 @@ public func words(_ text: String) -> [String] {
     })
     .split(separator: " ", omittingEmptySubsequences: true)
     .map(String.init)
+}
+
+private let QUESTION_OPENINGS = [
+    "is there", "are there", "there's", "there is",
+    "what", "who", "where", "when", "how",
+    "do i", "does", "can you tell",
+    "tem algum", "tem alguma", "existe",
+    "qual", "quais", "o que", "quantos", "quantas", "onde", "quem",
+]
+
+/// True when the request looks like a question about the current screen rather
+/// than an app-launch or action command.
+public func isQuestionRequest(_ task: String) -> Bool {
+    let trimmed = task.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty { return false }
+    if trimmed.hasSuffix("?") { return true }
+    let lowered = trimmed.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+    return QUESTION_OPENINGS.contains { opening in
+        lowered == opening || lowered.hasPrefix(opening + " ") || lowered.hasPrefix(opening + "'")
+    }
 }
 
 /// The elements the decide prompt can address: the best-ranked
