@@ -240,10 +240,10 @@ extension RealSession {
                     "Pictures are turned off. The person can turn them on in Skyfall, Settings \u{203A} Agents.", isError: true
                 )
             }
-            return await picture(of: call.app, limits: limits)
+            return await picture(of: call.app, annotated: call.annotated ?? false, memory: memory, limits: limits)
         case .batch:
             return await runBatch(call, settings: settings, memory: memory, limits: limits)
-        case .click, .type, .press, .scroll, .drag, .open:
+        case .click, .clickPoint, .type, .press, .scroll, .drag, .open:
             guard settings.access == .act, !limits.readsOnly else {
                 return AgentReply(
                     "The person lets \(limits.readsOnly ? "this agent" : "coding agents") read the screen only (Skyfall, Settings \u{203A} Agents).", isError: true
@@ -290,7 +290,7 @@ extension RealSession {
         }
     }
 
-    private static let allowedBatchActions: Set<String> = ["open", "click", "type", "press", "scroll", "look"]
+    private static let allowedBatchActions: Set<String> = ["open", "click", "click_point", "type", "press", "scroll", "look"]
 
     private func runBatch(
         _ call: AgentCall, settings: AgentSettings, memory: AgentMemory, limits: AgentLimits
@@ -301,7 +301,7 @@ extension RealSession {
         for (idx, item) in steps.enumerated() {
             guard Self.allowedBatchActions.contains(item.action) else {
                 return AgentReply(
-                    "Step \(idx + 1) has unsupported action \u{201C}\(item.action)\u{201D}. Allowed: open, click, type, press, scroll, look.",
+                    "Step \(idx + 1) has unsupported action \u{201C}\(item.action)\u{201D}. Allowed: open, click, click_point, type, press, scroll, look.",
                     isError: true
                 )
             }
@@ -346,6 +346,9 @@ extension RealSession {
             )
             subcall.url = item.url
             subcall.id = item.id
+            subcall.x = item.x
+            subcall.y = item.y
+            subcall.label = item.label
             subcall.text = item.text
             subcall.submit = item.submit
             subcall.replace = item.replace
@@ -421,6 +424,23 @@ extension RealSession {
             }
             title = (element.menu == nil ? "Click" : "Choose") + " \u{201C}\(element.shownName)\u{201D}"
             plan = [.click(element: element, x: element.center.x, y: element.center.y)]
+        case .clickPoint:
+            guard let x = call.x, let y = call.y,
+                x.isFinite, y.isFinite, (0.0...1.0).contains(x), (0.0...1.0).contains(y)
+            else {
+                throw Refusal("Give normalized `x` and `y` coordinates between 0 and 1.")
+            }
+            try inKnownApp()
+            guard let frame = (targetOverride == nil ? workingWindowFrame(pid: front.pid) : nil),
+                frame.width > 0, frame.height > 0
+            else {
+                throw Refusal("Could not determine the front window frame for `click_point`.")
+            }
+            let globalX = frame.minX + x * frame.width
+            let globalY = frame.minY + y * frame.height
+            let cleanLabel = call.label.flatMap(AgentCall.shown) ?? "point"
+            title = "Click \(cleanLabel)"
+            plan = [.clickPoint(x: globalX, y: globalY, target: cleanLabel)]
         case .type:
             guard let element = try control() else { throw Refusal("Give the `id` of a field.") }
             guard let text = call.text, !text.isEmpty, text.count <= 5000 else {
@@ -533,7 +553,9 @@ extension RealSession {
         return target
     }
 
-    private func picture(of name: String?, limits: AgentLimits) async -> AgentReply {
+    private func picture(
+        of name: String?, annotated: Bool, memory: AgentMemory, limits: AgentLimits
+    ) async -> AgentReply {
         let target: TargetInfo
         do {
             target = try readable(name, front: await agentTarget(), limits: limits)
@@ -546,8 +568,38 @@ extension RealSession {
         guard let picture = await windowPicture(pid: target.pid) else {
             return AgentReply("\(target.appName) shows no window.", isError: true)
         }
-        var reply = AgentReply("The front window of \(target.appName).")
-        reply.picture = picture
+        guard annotated else {
+            var reply = AgentReply("The front window of \(target.appName).")
+            reply.picture = picture
+            return reply
+        }
+        guard let screen = await readWindow(target),
+            let frame = (targetOverride == nil ? workingWindowFrame(pid: target.pid) : nil),
+            frame.width > 0, frame.height > 0
+        else {
+            var reply = AgentReply("The front window of \(target.appName) (control annotation unavailable for this window).")
+            reply.picture = picture
+            return reply
+        }
+        let place = AgentMemory.Place(pid: target.pid, app: target.appName)
+        memory.place = place
+        memory.beginLook()
+        let markedElements = markableElements(from: screen.reading).map { element -> Element in
+            var copy = element
+            copy.id = memory.id(of: element, in: place)
+            return copy
+        }
+        guard let result = annotateWindowJPEG(picture, elements: markedElements, windowFrame: frame) else {
+            var reply = AgentReply("The front window of \(target.appName) (could not annotate controls).")
+            reply.picture = picture
+            return reply
+        }
+        var reply = AgentReply(
+            "The front window of \(target.appName) (annotated with \(result.markedCount) control id"
+                + "\(result.markedCount == 1 ? "" : "s")). Use `click`, `type`, or `batch` with those ids, "
+                + "or `click_point` for unmarked visuals."
+        )
+        reply.picture = result.data
         return reply
     }
 

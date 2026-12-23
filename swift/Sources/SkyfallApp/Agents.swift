@@ -109,6 +109,7 @@ final class AgentsModel: ObservableObject {
         switch call.tool {
         case .look: "Read \(call.app.map { String($0.prefix(40)) } ?? "the screen")"
         case .click: "Click"
+        case .clickPoint: "Click \(call.label.flatMap(AgentCall.shown) ?? "a point")"
         case .type: "Type"
         case .press: "Press a key"
         case .scroll: "Scroll"

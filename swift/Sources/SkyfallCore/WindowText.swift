@@ -172,10 +172,32 @@ public func keepsSecrets(name: String?, bundleId: String?) -> Bool {
 }
 
 /// What only holds other controls: its name says little, and it does nothing.
-private let containerRoles: Set<String> = [
+let containerRoles: Set<String> = [
     "AXMenuBarItem", "AXMenuBar", "AXWindow", "AXWebArea", "AXList", "AXToolbar", "AXTable", "AXOutline",
     "AXScrollArea", "AXSplitGroup", "AXTabGroup", "AXOpaqueProviderGroup",
 ]
+
+/// The controls in `reading` that `agentListing` assigns ids to, in window order.
+public func markableElements(from reading: WindowReading) -> [Element] {
+    var elements: [Element] = []
+    var last = ""
+    for item in reading.items {
+        switch item {
+        case .text(let text):
+            last = text
+        case .control(let element, _) where containerRoles.contains(element.role):
+            continue
+        case .control(let element, _) where element.role == "AXHeading":
+            last = element.label
+        case .control(let element, _) where element.role == "AXCell" && element.label == last:
+            continue
+        case .control(let element, _):
+            elements.append(element)
+            last = element.label
+        }
+    }
+    return elements
+}
 /// How much an agent gets in one answer.
 private let maxListing = 12_000
 

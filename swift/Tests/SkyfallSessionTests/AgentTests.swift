@@ -65,16 +65,19 @@ private func call(_ id: Int, _ tool: String, _ arguments: String = "{}") -> Stri
     @Test("There is a tool to read, one to act and one to stop, and none to approve")
     func tools() {
         #expect(AgentRelay.tools.compactMap { $0["name"] as? String } == [
-            "look", "click", "type", "press", "scroll", "drag", "open", "batch", "screenshot", "stop",
+            "look", "click", "click_point", "type", "press", "scroll", "drag", "open", "batch", "screenshot", "stop",
         ])
         #expect(AgentRelay.instructions.contains("batch"))
+        #expect(AgentRelay.instructions.contains("screenshot(annotated: true)"))
+        #expect(AgentRelay.instructions.contains("click_point"))
     }
 
     @Test("Bad messages get an error and nothing breaks", arguments: [
         ("{", -32700), ("[]", -32600), ("{\"id\":1}", -32600),
         (#"{"jsonrpc":"2.0","id":1,"method":"resources/list"}"#, -32601),
         (call(1, "approve"), -32602), (call(1, "connect"), -32602), (call(1, "act"), -32602),
-        (call(1, "click"), -32602), (call(1, "type", #"{"id":"e1"}"#), -32602), (call(1, "press", #"{"keys":""}"#), -32602),
+        (call(1, "click"), -32602), (call(1, "click_point", #"{"x":0.5}"#), -32602),
+        (call(1, "type", #"{"id":"e1"}"#), -32602), (call(1, "press", #"{"keys":""}"#), -32602),
         (call(1, "batch"), -32602),
     ])
     func errors(line: String, code: Int) {
@@ -972,5 +975,119 @@ private func call(_ id: Int, _ tool: String, _ arguments: String = "{}") -> Stri
         let rReadOnly = await session.answer(lookOnly, settings: AgentSettings(isOn: true, access: .look))
         #expect(rReadOnly.isError)
         #expect(rReadOnly.text.contains("read the screen only"))
+
+        var batchClickPointReadOnly = AgentCall(tool: .batch, client: "test")
+        batchClickPointReadOnly.steps = [AgentBatchStep(action: "click_point", x: 0.5, y: 0.5, label: "play")]
+        let rCPReadOnly = await session.answer(batchClickPointReadOnly, settings: AgentSettings(isOn: true, access: .look))
+        #expect(rCPReadOnly.isError)
+        #expect(rCPReadOnly.text.contains("read the screen only"))
+    }
+
+    @Test("click_point forwards coordinates and label and ignores booleans")
+    func clickPointForwarding() async throws {
+        final class Box: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: AgentCall?
+            func set(_ call: AgentCall) { lock.lock(); value = call; lock.unlock() }
+            func get() -> AgentCall? { lock.lock(); defer { lock.unlock() }; return value }
+        }
+        let url = socketURL()
+        let received = Box()
+        let server = AgentServer(url: url) { call in
+            if call.tool == .connect {
+                while !Task.isCancelled { try? await Task.sleep(for: .seconds(60)) }
+                return AgentReply("")
+            }
+            received.set(call)
+            return AgentReply("ok")
+        }
+        #expect(server.start())
+        defer { server.stop() }
+
+        let (relay, lines) = makeRelay(url)
+        relay.receive(call(1, "click_point", #"{"x":0.25,"y":1,"label":"play icon"}"#))
+        let r1 = try await lines.answer(1)
+        #expect(!r1.isError)
+        let forwarded = try #require(received.get())
+        #expect(forwarded.tool == .clickPoint)
+        #expect(forwarded.x == 0.25)
+        #expect(forwarded.y == 1.0)
+        #expect(forwarded.label == "play icon")
+
+        relay.receive(call(2, "click_point", #"{"x":true,"y":0.5}"#))
+        _ = try await lines.answer(2)
+        #expect(received.get()?.x == nil)
+        #expect(received.get()?.y == 0.5)
+
+        relay.receive(call(3, "batch", #"{"steps":[{"action":"click_point","x":0.4,"y":0.6,"label":"thumb"}]}"#))
+        let r3 = try await lines.answer(3)
+        #expect(!r3.isError)
+        let batchCall = try #require(received.get())
+        #expect(batchCall.steps?.first?.action == "click_point")
+        #expect(batchCall.steps?.first?.x == 0.4)
+        #expect(batchCall.steps?.first?.y == 0.6)
+        #expect(batchCall.steps?.first?.label == "thumb")
+    }
+
+    @Test("screenshot forwards annotated flag over the socket")
+    func screenshotAnnotatedForwarding() async throws {
+        final class Box: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: AgentCall?
+            func set(_ call: AgentCall) { lock.lock(); value = call; lock.unlock() }
+            func get() -> AgentCall? { lock.lock(); defer { lock.unlock() }; return value }
+        }
+        let url = socketURL()
+        let received = Box()
+        let server = AgentServer(url: url) { call in
+            if call.tool == .connect {
+                while !Task.isCancelled { try? await Task.sleep(for: .seconds(60)) }
+                return AgentReply("")
+            }
+            received.set(call)
+            return AgentReply("annotated")
+        }
+        #expect(server.start())
+        defer { server.stop() }
+
+        let (relay, lines) = makeRelay(url)
+        relay.receive(call(1, "screenshot", #"{"annotated":true}"#))
+        let answer = try await lines.answer(1)
+        #expect(!answer.isError)
+        let forwarded = try #require(received.get())
+        #expect(forwarded.tool == .screenshot)
+        #expect(forwarded.annotated == true)
+    }
+
+    @Test("click_point rejects invalid coordinates and read-only mode before acting")
+    func clickPointValidation() async {
+        let session = RealSession(micEnabled: false, modelsRoot: nil)
+        let settings = AgentSettings(isOn: true, access: .act, asksForEachApp: false, takesPictures: false, asksSecondOpinion: false)
+
+        let badCoords: [(Double?, Double?)] = [
+            (nil, 0.5), (0.5, nil), (-0.1, 0.5), (1.1, 0.5), (0.5, -0.01), (0.5, 1.5),
+            (.nan, 0.5), (0.5, .infinity), (-.infinity, 0.5),
+        ]
+        for (x, y) in badCoords {
+            var bad = AgentCall(tool: .clickPoint, client: "test")
+            bad.x = x
+            bad.y = y
+            let reply = await session.answer(bad, settings: settings)
+            #expect(reply.isError, "expected error for (\(String(describing: x)), \(String(describing: y)))")
+            #expect(reply.text.contains("between 0 and 1"), "\(reply.text)")
+        }
+
+        var cp = AgentCall(tool: .clickPoint, client: "test")
+        cp.x = 0.5
+        cp.y = 0.5
+        let readOnlyReply = await session.answer(cp, settings: AgentSettings(isOn: true, access: .look))
+        #expect(readOnlyReply.isError)
+        #expect(readOnlyReply.text.contains("read the screen only"))
+
+        var limited = AgentSettings(isOn: true, access: .act)
+        limited.setLimits(AgentLimits(readsOnly: true), for: "test")
+        let limitedReply = await session.answer(cp, settings: limited)
+        #expect(limitedReply.isError)
+        #expect(limitedReply.text.contains("read the screen only"))
     }
 }

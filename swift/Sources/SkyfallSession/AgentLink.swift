@@ -19,6 +19,9 @@ public struct AgentBatchStep: Codable, Sendable, Equatable {
     public var app: String?
     public var url: String?
     public var id: String?
+    public var x: Double?
+    public var y: Double?
+    public var label: String?
     public var text: String?
     public var submit: Bool?
     public var replace: Bool?
@@ -28,7 +31,8 @@ public struct AgentBatchStep: Codable, Sendable, Equatable {
     public var find: String?
 
     public init(
-        action: String, app: String? = nil, url: String? = nil, id: String? = nil, text: String? = nil,
+        action: String, app: String? = nil, url: String? = nil, id: String? = nil,
+        x: Double? = nil, y: Double? = nil, label: String? = nil, text: String? = nil,
         submit: Bool? = nil, replace: Bool? = nil, keys: String? = nil, direction: String? = nil,
         amount: Int? = nil, find: String? = nil
     ) {
@@ -36,6 +40,9 @@ public struct AgentBatchStep: Codable, Sendable, Equatable {
         self.app = app
         self.url = url
         self.id = id
+        self.x = x
+        self.y = y
+        self.label = label
         self.text = text
         self.submit = submit
         self.replace = replace
@@ -49,7 +56,9 @@ public struct AgentBatchStep: Codable, Sendable, Equatable {
 /// One tool call, as it goes over the socket.
 public struct AgentCall: Codable, Sendable, Equatable {
     /// `connect` is the relay's own and no tool an agent can call.
-    public enum Tool: String, Codable, Sendable { case look, click, type, press, scroll, drag, open, batch, screenshot, stop, connect }
+    public enum Tool: String, Codable, Sendable {
+        case look, click, clickPoint = "click_point", type, press, scroll, drag, open, batch, screenshot, stop, connect
+    }
 
     public var tool: Tool
     /// What the agent calls itself. Shown to the person; proves nothing.
@@ -57,6 +66,12 @@ public struct AgentCall: Codable, Sendable, Equatable {
     public var app: String?
     /// The control to click, type in or scroll, as `look` named it.
     public var id: String?
+    /// Normalized x coordinate (0 left to 1 right) for `click_point`.
+    public var x: Double?
+    /// Normalized y coordinate (0 top to 1 bottom) for `click_point`.
+    public var y: Double?
+    /// Optional human-readable description for `click_point`.
+    public var label: String?
     public var text: String?
     /// Press Return after the text.
     public var submit: Bool?
@@ -70,6 +85,8 @@ public struct AgentCall: Codable, Sendable, Equatable {
     public var lines: [[[Double]]]?
     /// Only the parts of the window that say this.
     public var find: String?
+    /// Overlay `[eXX]` control id badges on `screenshot`.
+    public var annotated: Bool?
     /// Sequential steps for `batch`.
     public var steps: [AgentBatchStep]?
     /// Whether `batch` should also `look` at the front window after all steps finish.
