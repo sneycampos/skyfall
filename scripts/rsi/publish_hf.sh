@@ -28,7 +28,7 @@ echo "==> Checking Hugging Face authentication..."
 "$HF_BIN" auth whoami
 
 echo "==> Creating repo (if needed): https://huggingface.co/${REPO_ID}"
-"$HF_BIN" repo create "$REPO_ID" --repo-type model --exist-ok
+"$HF_BIN" repos create "$REPO_ID" --repo-type model --exist-ok
 
 echo "==> Uploading standalone fused model (${MODEL_DIR}) to ${REPO_ID}..."
 "$HF_BIN" upload "$REPO_ID" "$MODEL_DIR" . \

@@ -54,7 +54,7 @@
 bash scripts/run_skyfall_mlx.sh --app
 
 # 2. Ou baixar automaticamente do Hugging Face se não houver modelo local:
-SKYFALL_HF_REPO="<teu-user>/gemma-4-E2B-skyfall-mlx-4bit-rsi" bash scripts/run_skyfall_mlx.sh --app
+SKYFALL_HF_REPO="sneycampos/gemma-4-E2B-skyfall-mlx-4bit-rsi" bash scripts/run_skyfall_mlx.sh --app
 
 # 3. Ou correr qualquer comando da CLI diretamente:
 bash scripts/run_skyfall_mlx.sh act "Open Safari"
@@ -64,12 +64,11 @@ bash scripts/run_skyfall_mlx.sh --status
 bash scripts/run_skyfall_mlx.sh --stop
 ```
 
-## 4. Publicar o Modelo Fundido no Hugging Face Hub
+## 4. Modelo Publicado no Hugging Face Hub
+
+- **Repositório:** [sneycampos/gemma-4-E2B-skyfall-mlx-4bit-rsi](https://huggingface.co/sneycampos/gemma-4-E2B-skyfall-mlx-4bit-rsi)
 
 ```sh
-# 1. Fazer login na conta Hugging Face (hf CLI v2.8.0 já está instalado em .venv-rsi/bin/hf):
-.venv-rsi/bin/hf auth login
-
-# 2. Publicar rsi-runs/rsi-v12/fused-model (3,2 GB + Model Card README.md):
-bash scripts/rsi/publish_hf.sh <teu-user>/gemma-4-E2B-skyfall-mlx-4bit-rsi
+# Para republicar novas versões do modelo fundido:
+bash scripts/rsi/publish_hf.sh sneycampos/gemma-4-E2B-skyfall-mlx-4bit-rsi
 ```
