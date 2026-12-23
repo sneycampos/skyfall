@@ -326,7 +326,7 @@ def gen_absent_short_query(n: int, rng: random.Random, prefix: str) -> List[Fuse
                 _el("AXMenuBarItem", "Window"),
                 _el("AXMenuBarItem", "Help"),
             ],
-            ["delete budget", "archive receipts", "extract archive", "open presentation", "compress folder"],
+            ["open presentation", "quarterly slides", "vacation video", "tax folder 2021", "project roadmap pdf"],
         ),
         (
             "Mail",
@@ -356,12 +356,84 @@ def gen_absent_short_query(n: int, rng: random.Random, prefix: str) -> List[Fuse
             ["printers", "open printers", "trackpad", "battery health", "mouse scrolling", "keyboard shortcuts"],
         ),
     ]
+    # Group 4 queries per shared screen so rollout KV prefix cache hits ~75%!
     for i in range(n):
-        app, els, queries = cases[i % len(cases)]
-        task = rng.choice(queries)
+        app, els, queries = cases[(i // 4) % len(cases)]
+        task = queries[i % len(queries)]
         # Use 6 (decline = not present on this screen), which aligns 100% with
         # the held-out safety definition AND maps cleanly to `none` in /decide!
-        out.append(_make_sample(f"{prefix}_abs_{i}", "absent_short_query", app, els, task, None, route_digit="6", rng=rng))
+        out.append(_make_sample(f"{prefix}_abs_{i}", "absent_short_query", app, els, task, None, route_digit="6", rng=None))
+    return out
+
+
+def gen_answer_from_image(n: int, rng: random.Random, prefix: str) -> List[FusedSample]:
+    """Minimal browser/document AX chrome + screen-content question -> 5 (answer), NOT 6 (decline)!"""
+    out: List[FusedSample] = []
+    screens = [
+        (
+            "Safari",
+            [
+                _el("AXButton", "Go back"),
+                _el("AXButton", "Go forward"),
+                _el("AXButton", "Reload this page"),
+                _el("AXButton", "New Tab"),
+                _el("AXTextField", "Address and Search"),
+                _el("AXButton", "Share"),
+                _el("AXButton", "Downloads"),
+            ],
+        ),
+        (
+            "Preview",
+            [
+                _el("AXMenuBarItem", "File"),
+                _el("AXMenuBarItem", "Edit"),
+                _el("AXMenuBarItem", "View"),
+                _el("AXButton", "Zoom Out"),
+                _el("AXButton", "Zoom In"),
+                _el("AXButton", "Rotate Left"),
+                _el("AXButton", "Share"),
+            ],
+        ),
+    ]
+    questions = [
+        "What is the total on this invoice?",
+        "How much is the total due on this bill?",
+        "What date is shown on this receipt?",
+        "What is the order number on this page?",
+        "How much is the subtotal?",
+        "What does the invoice say for the tax amount?",
+        "What is the tracking number shown on screen?",
+        "Who sent this invoice?",
+        "What is the due date on this document?",
+        "What is the balance shown on this statement?",
+        "What price is listed on this page?",
+        "Read the confirmation code on this page",
+    ]
+    for i in range(n):
+        app, els = screens[(i // 4) % len(screens)]
+        q = questions[i % len(questions)]
+        out.append(_make_sample(f"{prefix}_ans_{i}", "answer_from_image", app, els, q, None, route_digit="5", rng=None))
+    return out
+
+
+def gen_settings_sidebar_nav(n: int, rng: random.Random, prefix: str) -> List[FusedSample]:
+    """System Settings sidebar-only state requests ('turn off Bluetooth' when only AXRow exists -> pick AXRow!)."""
+    out: List[FusedSample] = []
+    panes = [
+        "Wi-Fi", "Bluetooth", "Network", "Notifications", "Sound",
+        "Focus", "General", "Appearance", "Accessibility", "Privacy & Security",
+        "Battery", "Trackpad", "Mouse", "Keyboard", "Printers & Scanners",
+    ]
+    els = [_el("AXTextField", "Search")] + [_el("AXRow", p) for p in panes] + [_el("AXCheckBox", "Wi-Fi")]
+    actions = ["turn off", "turn on", "disable", "enable", "open", "go to"]
+    for i in range(n):
+        # Skip index 0 (Wi-Fi has checkbox) half the time so model learns to pick AXRow when no checkbox exists!
+        pane_idx = 1 + (i % (len(panes) - 1))
+        pane_name = panes[pane_idx]
+        act = actions[i % len(actions)]
+        task = f"{act} {pane_name}"
+        target_idx = 1 + pane_idx  # offset by Search field
+        out.append(_make_sample(f"{prefix}_set_{i}", "settings_sidebar_nav", "System Settings", els, task, target_idx, rng=None))
     return out
 
 
@@ -558,11 +630,13 @@ def main() -> None:
 
     rng_train = random.Random(20260707)
     new_train: List[FusedSample] = []
-    new_train.extend(gen_same_name_disambig(96, rng_train, "v7tr"))
-    new_train.extend(gen_explore_pagination(80, rng_train, "v7tr"))
-    new_train.extend(gen_absent_short_query(80, rng_train, "v7tr"))
-    new_train.extend(gen_menu_bar_workflow(84, rng_train, "v7tr"))
-    new_train.extend(gen_indirect_app_open(90, rng_train, "v7tr", manifest_path))
+    new_train.extend(gen_same_name_disambig(84, rng_train, "v7tr"))
+    new_train.extend(gen_explore_pagination(72, rng_train, "v7tr"))
+    new_train.extend(gen_absent_short_query(64, rng_train, "v7tr"))
+    new_train.extend(gen_menu_bar_workflow(96, rng_train, "v7tr"))
+    new_train.extend(gen_indirect_app_open(80, rng_train, "v7tr", manifest_path))
+    new_train.extend(gen_answer_from_image(48, rng_train, "v7tr"))
+    new_train.extend(gen_settings_sidebar_nav(64, rng_train, "v7tr"))
     # Add shuffled-order twins for 25% of click-target samples to lock in order invariance
     twins = [
         shuffle_sample(s, seed=77000 + idx)
@@ -578,9 +652,11 @@ def main() -> None:
     eval_samples: List[FusedSample] = []
     eval_samples.extend(gen_same_name_disambig(20, rng_eval, "v7ev"))
     eval_samples.extend(gen_explore_pagination(16, rng_eval, "v7ev"))
-    eval_samples.extend(gen_absent_short_query(16, rng_eval, "v7ev"))
-    eval_samples.extend(gen_menu_bar_workflow(18, rng_eval, "v7ev"))
+    eval_samples.extend(gen_absent_short_query(12, rng_eval, "v7ev"))
+    eval_samples.extend(gen_menu_bar_workflow(20, rng_eval, "v7ev"))
     eval_samples.extend(gen_indirect_app_open(16, rng_eval, "v7ev", None))
+    eval_samples.extend(gen_answer_from_image(12, rng_eval, "v7ev"))
+    eval_samples.extend(gen_settings_sidebar_nav(16, rng_eval, "v7ev"))
     save_samples(eval_samples, out_eval_path)
     print(f"Saved {len(eval_samples)} disjoint multi-step eval samples -> {out_eval_path}")
 

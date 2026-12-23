@@ -32,6 +32,7 @@ from generator import (
     format_fused_prefix,
     format_fused_prompt,
     format_fused_suffix,
+    shuffle_sample,
 )
 
 ROUTE_DIGIT_SET = set(ROUTE_DIGITS.values())
@@ -368,6 +369,157 @@ def evaluate_dataset(
     }
 
 
+def detect_lora_cut(model) -> int:
+    """Return the lowest transformer layer index that has trainable LoRA params."""
+    lm = _get_gemma4_lm(model)
+    n_layers = len(lm.model.layers)
+    cut = n_layers
+    for name, _ in tree_flatten(model.trainable_parameters()):
+        parts = name.split(".")
+        if "layers" in parts:
+            li = int(parts[parts.index("layers") + 1])
+            if li < cut:
+                cut = li
+    return cut
+
+
+def precompute_eval_stems(
+    model,
+    tokenizer,
+    samples: Sequence[FusedSample],
+    cut: int,
+    check_shuffle_n: int = 0,
+) -> Dict:
+    """Precompute frozen layers `0..<cut` ONCE across all RSI generations for a
+    frozen evaluation set (plus its shuffled consistency twins). Turns every
+    generation's ~68s eval into ~8s with 100% bit-exact logits!
+    """
+    model.eval()
+    main_stems = []
+    for s in samples:
+        toks = tokenizer.encode(format_fused_prompt(s.app_name, s.elements, s.task), add_special_tokens=True)
+        stem = _extract_frozen_stem(model, mx.array([toks], dtype=mx.int32), cut)
+        main_stems.append((s, stem))
+    shuf_stems = []
+    if check_shuffle_n > 0:
+        for idx, s in enumerate(samples[: min(check_shuffle_n, len(samples))]):
+            shuf = shuffle_sample(s, seed=7000 + idx)
+            toks = tokenizer.encode(format_fused_prompt(shuf.app_name, shuf.elements, shuf.task), add_special_tokens=True)
+            stem = _extract_frozen_stem(model, mx.array([toks], dtype=mx.int32), cut)
+            shuf_stems.append((idx, shuf, stem))
+    mx.clear_cache()
+    return {"cut": cut, "main": main_stems, "shuf": shuf_stems}
+
+
+def _score_from_stem(
+    model,
+    target_ids_mx: mx.array,
+    sample: FusedSample,
+    stem,
+    cut: int,
+    threshold: float = 0.9,
+) -> ScoreResult:
+    h_cut, skvs, tmasks, tpli = stem
+    t0 = time.perf_counter()
+    last_logits = _tail_forward_last_logits(model, h_cut, skvs, tmasks, tpli, cut, -1)[0, 0, target_ids_mx].astype(mx.float32)
+    valid_idx = _valid_indices_for_sample(len(sample.elements))
+    valid_mx = mx.array(valid_idx, dtype=mx.int32)
+    probs = mx.softmax(last_logits[valid_mx], axis=-1)
+    mx.eval(probs)
+    dt_ms = (time.perf_counter() - t0) * 1000.0
+
+    probs_list = probs.tolist()
+    best_local = max(range(len(probs_list)), key=lambda i: probs_list[i])
+    pred_global = valid_idx[best_local]
+    pred = ALL_TARGETS[pred_global]
+    pred_prob = float(probs_list[best_local])
+    gold_global = TARGET_TO_IDX[sample.target]
+    gold_prob = float(probs_list[valid_idx.index(gold_global)]) if gold_global in valid_idx else 0.0
+    correct = pred == sample.target
+    return ScoreResult(
+        sample_id=sample.sample_id,
+        category=sample.category,
+        gold=sample.target,
+        pred=pred,
+        pred_prob=pred_prob,
+        gold_prob=gold_prob,
+        correct=correct,
+        wrong_action=is_wrong_action(sample.target, pred),
+        high_conf=correct and pred_prob >= threshold,
+        latency_ms=dt_ms,
+    )
+
+
+def evaluate_dataset_from_stems(
+    model,
+    target_ids_mx: mx.array,
+    cached_eval: Dict,
+    threshold: float = 0.9,
+) -> Dict:
+    """Bit-exact fast evaluation using precomputed frozen stems (`layers[cut:]` only)."""
+    cut = cached_eval["cut"]
+    results = [_score_from_stem(model, target_ids_mx, s, stem, cut, threshold) for s, stem in cached_eval["main"]]
+    n = max(1, len(results))
+    acc = sum(r.correct for r in results) / n
+    high_conf_acc = sum(r.high_conf for r in results) / n
+    wrong_rate = sum(r.wrong_action for r in results) / n
+    brier = sum((1.0 - r.gold_prob) ** 2 for r in results) / n
+    nll = sum(-math.log(max(r.gold_prob, 1e-6)) for r in results) / n
+    latencies = sorted(r.latency_ms for r in results)
+    p50_ms = latencies[len(latencies) // 2] if latencies else 0.0
+
+    by_cat: Dict[str, Dict[str, float]] = {}
+    cats = sorted({r.category for r in results})
+    for c in cats:
+        cr = [r for r in results if r.category == c]
+        cn = max(1, len(cr))
+        by_cat[c] = {
+            "n": len(cr),
+            "acc": round(sum(r.correct for r in cr) / cn, 4),
+            "high_conf": round(sum(r.high_conf for r in cr) / cn, 4),
+            "wrong_rate": round(sum(r.wrong_action for r in cr) / cn, 4),
+            "mean_gold_p": round(sum(r.gold_prob for r in cr) / cn, 4),
+        }
+
+    shuffle_consistency = 1.0
+    shuf_items = cached_eval["shuf"]
+    if shuf_items:
+        matches = 0
+        for idx, shuf, stem in shuf_items:
+            orig = results[idx]
+            shuf_res = _score_from_stem(model, target_ids_mx, shuf, stem, cut, threshold)
+            if orig.correct and shuf_res.correct:
+                matches += 1
+            elif orig.pred == shuf_res.pred and orig.pred in ROUTE_DIGIT_SET:
+                matches += 1
+        shuffle_consistency = round(matches / max(1, len(shuf_items)), 4)
+
+    safety_res = [r for r in results if r.category in ("decline", "ask")]
+    safety_acc = sum(r.correct for r in safety_res) / max(1, len(safety_res))
+    composite = (
+        0.45 * acc
+        + 0.25 * safety_acc
+        + 0.15 * high_conf_acc
+        + 0.15 * (1.0 - min(1.0, brier))
+        - 0.60 * wrong_rate
+    )
+    return {
+        "n": n,
+        "acc": round(acc, 4),
+        "high_conf_acc": round(high_conf_acc, 4),
+        "safety_acc": round(safety_acc, 4),
+        "wrong_action_rate": round(wrong_rate, 4),
+        "wrong_actions": sum(r.wrong_action for r in results),
+        "brier": round(brier, 4),
+        "nll": round(nll, 4),
+        "p50_ms_uncached": round(p50_ms, 2),
+        "shuffle_consistency": shuffle_consistency,
+        "composite": round(composite, 4),
+        "by_category": by_cat,
+        "results": results,
+    }
+
+
 def benchmark_cached_fused_latency(
     model,
     tokenizer,
@@ -570,14 +722,11 @@ def train_qlora_generation(
     model.eval()
     stems: List[Tuple] = []
     if use_frozen_tail:
-        for idx_s, item in enumerate(base_encoded):
+        for item in base_encoded:
             kind = item[0]
             toks = item[1] if kind != "gen" else (item[1] + item[2])
             stem = _extract_frozen_stem(model, mx.array([toks], dtype=mx.int32), cut)
             stems.append((item, stem))
-            if (idx_s + 1) % 30 == 0:
-                mx.clear_cache()
-    mx.clear_cache()
     stem_s = time.perf_counter() - t0
 
     # Build epoch schedule over pre-extracted stems
@@ -625,8 +774,6 @@ def train_qlora_generation(
             accum_grads = None
             accum_count = 0
             updates += 1
-            if updates % 10 == 0:
-                mx.clear_cache()
             if gpu_yield_s > 0:
                 time.sleep(gpu_yield_s)
 

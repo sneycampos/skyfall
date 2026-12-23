@@ -36,8 +36,11 @@ from generator import (
 from scorer import (
     apply_lora,
     benchmark_cached_fused_latency,
+    detect_lora_cut,
     evaluate_dataset,
+    evaluate_dataset_from_stems,
     load_lora_weights,
+    precompute_eval_stems,
     resolve_target_token_ids,
     save_lora_weights,
     score_sample,
@@ -220,6 +223,14 @@ def main() -> None:
         use_grad_checkpoint=args.grad_checkpoint,
     )
 
+    # Precompute frozen eval stems ONCE across all generations (~7-8x faster eval!)
+    t_pre = time.perf_counter()
+    lora_cut = detect_lora_cut(model)
+    cached_ho = precompute_eval_stems(model, tokenizer, heldout_samples, lora_cut, check_shuffle_n=30)
+    cached_rf = precompute_eval_stems(model, tokenizer, real_fixtures, lora_cut, check_shuffle_n=17)
+    cached_ex = precompute_eval_stems(model, tokenizer, extra_eval_samples, lora_cut, check_shuffle_n=0) if extra_eval_samples else None
+    print(f"Precomputed frozen eval stems (cut={lora_cut}) once in {time.perf_counter() - t_pre:.1f}s (reused every gen!)", flush=True)
+
     history: List[Dict] = []
     replay_pool: List[FusedSample] = []
     start_gen = 1
@@ -242,9 +253,9 @@ def main() -> None:
         # Generation 0: Baseline evaluation
         print("\n--- Gen 0 (Baseline evaluation) ---", flush=True)
         model.eval()
-        ho0 = evaluate_dataset(model, tokenizer, target_ids_mx, heldout_samples, check_shuffle_n=30)
-        rf0 = evaluate_dataset(model, tokenizer, target_ids_mx, real_fixtures, check_shuffle_n=17)
-        ex0 = evaluate_dataset(model, tokenizer, target_ids_mx, extra_eval_samples, check_shuffle_n=0) if extra_eval_samples else None
+        ho0 = evaluate_dataset_from_stems(model, target_ids_mx, cached_ho)
+        rf0 = evaluate_dataset_from_stems(model, target_ids_mx, cached_rf)
+        ex0 = evaluate_dataset_from_stems(model, target_ids_mx, cached_ex) if cached_ex else None
         ex0_str = f" ms_dev={ex0['acc']*100:.1f}% (wrong={ex0['wrong_actions']})" if ex0 else ""
         print(
             f"[Gen 0 BASELINE] heldout acc={ho0['acc']*100:.1f}% high_conf={ho0['high_conf_acc']*100:.1f}% "
@@ -393,9 +404,9 @@ def main() -> None:
 
         # 5. Strict Frozen Held-Out + Real-Fixture (+ optional Multi-Step Dev) Gate
         model.eval()
-        ho = evaluate_dataset(model, tokenizer, target_ids_mx, heldout_samples, check_shuffle_n=30)
-        rf = evaluate_dataset(model, tokenizer, target_ids_mx, real_fixtures, check_shuffle_n=17)
-        ex = evaluate_dataset(model, tokenizer, target_ids_mx, extra_eval_samples, check_shuffle_n=0) if extra_eval_samples else None
+        ho = evaluate_dataset_from_stems(model, target_ids_mx, cached_ho)
+        rf = evaluate_dataset_from_stems(model, target_ids_mx, cached_rf)
+        ex = evaluate_dataset_from_stems(model, target_ids_mx, cached_ex) if cached_ex else None
         gate_score = compute_gate_score(ho, rf, ex)
 
         # Accept if gate_score improved AND held-out safety/accuracy did not regress

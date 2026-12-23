@@ -17,24 +17,31 @@ INIT_FLAG=()
 EXTRA_EVAL_FLAG=()
 [[ -n "${EXTRA_EVAL:-}" ]] && EXTRA_EVAL_FLAG=(--extra-eval "$EXTRA_EVAL")
 LR_VAL="${LR:-5.5e-5}"
+EPOCHS_VAL="${EPOCHS:-2}"
+ROLLOUT_VAL="${ROLLOUT_SIZE:-160}"
+MAX_TRAIN_VAL="${MAX_TRAIN:-140}"
+MAX_GPU_VAL="${MAX_GPU_GB:-11.0}"
+MAX_WIRED_VAL="${MAX_WIRED_GB:-8.0}"
+CACHE_MB_VAL="${CACHE_MB:-1536}"
+YIELD_MS_VAL="${GPU_YIELD_MS:-10}"
 
-echo "==> Running Skyfall Joint RSI ($RUN_NAME, target=$GENS gens, lr=$LR_VAL, GPU<=11GB, wired<=8GB, nice 15)"
-nice -n 15 "$ROOT/.venv-rsi/bin/python" -u "$ROOT/scripts/rsi/rsi_loop.py" \
+echo "==> Running Skyfall Joint RSI ($RUN_NAME, target=$GENS gens, epochs=$EPOCHS_VAL, lr=$LR_VAL, GPU<=${MAX_GPU_VAL}GB, wired<=${MAX_WIRED_VAL}GB)"
+nice -n 10 "$ROOT/.venv-rsi/bin/python" -u "$ROOT/scripts/rsi/rsi_loop.py" \
   --run "$RUN_NAME" \
   --generations "$GENS" \
   --heldout-size 160 \
-  --rollout-size 160 \
+  --rollout-size "$ROLLOUT_VAL" \
   --replay-cap 90 \
-  --max-train-samples 140 \
-  --epochs 2 \
+  --max-train-samples "$MAX_TRAIN_VAL" \
+  --epochs "$EPOCHS_VAL" \
   --rank 12 \
   --num-layers 8 \
   --lr "$LR_VAL" \
   --grad-accum 4 \
-  --max-gpu-gb 11.0 \
-  --max-wired-gb 8.0 \
-  --cache-mb 1024 \
-  --gpu-yield-ms 25 \
+  --max-gpu-gb "$MAX_GPU_VAL" \
+  --max-wired-gb "$MAX_WIRED_VAL" \
+  --cache-mb "$CACHE_MB_VAL" \
+  --gpu-yield-ms "$YIELD_MS_VAL" \
   ${TEACHER_FLAG[@]+"${TEACHER_FLAG[@]}"} \
   ${INIT_FLAG[@]+"${INIT_FLAG[@]}"} \
   ${EXTRA_EVAL_FLAG[@]+"${EXTRA_EVAL_FLAG[@]}"} \
@@ -70,4 +77,9 @@ echo "==> 3/4 bench tasks (52 multi-step)"
 echo "==> 4/4 eval_cascade.sh (17 tasks)"
 bash "$ROOT/scripts/eval_cascade.sh" | tee "$OUT_DIR/eval_cascade.txt" | tail -n 22
 
-echo "==> Done! Report: $ROOT/rsi-runs/$RUN_NAME/REPORT.md | CLI bench: $OUT_DIR"
+echo "==> Fusing winning LoRA champion into standalone 4-bit MLX checkpoint"
+"$ROOT/.venv-rsi/bin/python" -u "$ROOT/scripts/rsi/fuse_champion.py" \
+  --adapter "$ROOT/rsi-runs/$RUN_NAME/champion" \
+  --out "$ROOT/rsi-runs/$RUN_NAME/fused-model"
+
+echo "==> Done! Report: $ROOT/rsi-runs/$RUN_NAME/REPORT.md | CLI bench: $OUT_DIR | Fused: $ROOT/rsi-runs/$RUN_NAME/fused-model"
