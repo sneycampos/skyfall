@@ -3794,8 +3794,11 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             /// The Return after it goes to the field that has the focus.
             let submits = forAgent && active.withLock { $0.planIndex + 1 < $0.plan.count }
             if inserted, !submits { return LivePostResult(ok: true, message: "typed") }
-            // Selected text in the field stays selected without a click.
-            if let into, !(forAgent && AXActions.isFocused(into, pid: pid_t(pid))) {
+            let focusedPopUp = liveAX && into?.role == "AXPopUpButton"
+                && into.map { AXActions.focus($0, pid: pid_t(pid)) } == true
+            // Selected text in the field stays selected without a click; a focused
+            // AXPopUpButton takes type-ahead directly without opening a modal menu.
+            if let into, !focusedPopUp, !(forAgent && AXActions.isFocused(into, pid: pid_t(pid))) {
                 let c = Self.center(into)
                 let point = CGPoint(x: c.x, y: c.y)
                 guard await borrowMouse(active, while: goesOn) else { return .interrupted }
@@ -3805,7 +3808,16 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             }
             if inserted { return LivePostResult(ok: true, message: "typed") }
             guard goesOn() else { return .interrupted }
-            input.postText(text)
+            if focusedPopUp {
+                // Native/web <select> type-ahead expects individual keystrokes.
+                for ch in text {
+                    guard goesOn() else { return .interrupted }
+                    input.postText(String(ch))
+                    usleep(25_000)
+                }
+            } else {
+                input.postText(text)
+            }
             return LivePostResult(ok: true, message: "typed")
         case .scroll(let direction, let amount, let at):
             guard await borrowMouse(active, while: goesOn) else { return .interrupted }

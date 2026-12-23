@@ -430,7 +430,7 @@ extension RealSession {
                 throw Refusal("The text has control characters in it. Use `press` for keys.")
             }
             let submits = call.submit == true
-            let replaces = call.replace == true
+            let replaces = call.replace == true && element.role != "AXPopUpButton"
             let isSecret = element.role == SECURE_TEXT_ROLE
             let shown = isSecret ? "a password" : "\u{201C}\(text.prefix(60))\(text.count > 60 ? "\u{2026}" : "")\u{201D}"
             title = "Type \(shown) in \u{201C}\(element.label)\u{201D}" + (submits ? " and press Return" : "")

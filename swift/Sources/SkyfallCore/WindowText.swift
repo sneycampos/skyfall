@@ -61,16 +61,18 @@ public func readWindow(pid: pid_t, elements: [Element], limit: Int = 20_000, bud
         let secure = isSecureField(role: role, subrole: cfToString(attrs["AXSubrole"]))
         let index = byHash[CFHash(element)]?.first { elements[$0].ref.map { CFEqual($0.element, element) } ?? false }
         let isField = fieldRoles.contains(role)
+        let showsValue = isField || role == "AXPopUpButton"
         var text = ""
-        if !secure, isField || role == "AXStaticText" {
+        if !secure, showsValue || role == "AXStaticText" {
             text = (cfToString(attrs["AXValue"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         }
         var name = inside
         if let index, placed.insert(index).inserted {
             let control = elements[index]
             name = control.label
-            // A field without a name is called by what is in it.
-            let value = isField && !text.isEmpty && cleanLabel(text) != control.label ? text : nil
+            // A field without a name is called by what is in it; a pop-up
+            // button shows its currently selected option.
+            let value = showsValue && !text.isEmpty && cleanLabel(text) != control.label ? text : nil
             let isShort = value.map { $0.count <= maxInlineValue && !$0.contains(where: \.isNewline) } ?? true
             items.append(.control(control, value: isShort ? value : nil))
             if isShort { text = "" }

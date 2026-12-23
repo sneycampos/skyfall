@@ -184,7 +184,7 @@ public final class AgentRelay: @unchecked Sendable {
             ),
             tool(
                 "type", "Type text",
-                "Type into a field, where its cursor is. Set `replace: true` to select all and overwrite existing text.",
+                "Type into a field, where its cursor is, or select an option in a pop up button (<select>) by typing its label/code. Set `replace: true` to select all and overwrite existing text.",
                 [
                     "id": id,
                     "text": ["type": "string", "description": "The text, exactly as it should appear."],

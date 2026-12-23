@@ -71,17 +71,31 @@ public enum AXActions {
         let subrole = string(hit, kAXSubroleAttribute as String)
         _ = AXUIElementSetAttributeValue(hit, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         let secure = isSecureField(role: role, subrole: subrole)
-        let inserted = AXUIElementSetAttributeValue(
-            hit, kAXSelectedTextAttribute as CFString, text as CFTypeRef
-        ) == .success
-        // A web page's field (Safari) reports success for both setters and
-        // keeps its old value. Trust a setter only when the field reads back
-        // with the text (or cannot be read back at all, e.g. a password);
-        // otherwise the caller clicks the field and types keystrokes.
-        if inserted, secure || landed(text, in: hit) { return true }
-        if secure { return false }
+        if role != "AXPopUpButton" {
+            let inserted = AXUIElementSetAttributeValue(
+                hit, kAXSelectedTextAttribute as CFString, text as CFTypeRef
+            ) == .success
+            // A web page's field (Safari) reports success for both setters and
+            // keeps its old value. Trust a setter only when the field reads back
+            // with the text (or cannot be read back at all, e.g. a password);
+            // otherwise the caller clicks the field and types keystrokes.
+            if inserted, secure || landed(text, in: hit) { return true }
+            if secure { return false }
+        }
         let set = AXUIElementSetAttributeValue(hit, kAXValueAttribute as CFString, text as CFTypeRef) == .success
         return set && landed(text, in: hit)
+    }
+
+    /// Move keyboard focus to `element` via Accessibility without clicking it
+    /// (useful for `AXPopUpButton` / `<select>` type-ahead without opening a modal menu).
+    static func focus(_ element: Element, pid: pid_t) -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        let found = element.ref?.element ?? Self.element(
+            at: CGPoint(x: element.center.x, y: element.center.y), pid: pid, label: element.label
+        )
+        guard let hit = found else { return false }
+        AXUIElementSetMessagingTimeout(hit, messagingTimeout)
+        return AXUIElementSetAttributeValue(hit, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success
     }
 
     /// True when typing goes to `field`.
