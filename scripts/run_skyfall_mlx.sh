@@ -93,14 +93,13 @@ case "${1:-}" in
     ;;
   --app|"")
     ensure_server
-    export SKYFALL_MLX_URL="$URL"
-    APP_BIN="$ROOT/swift/.build/release/SkyfallApp"
-    if [[ ! -x "$APP_BIN" ]]; then
-      echo "==> Building SkyfallApp (release)..."
-      swift build -c release --package-path "$ROOT/swift" --product SkyfallApp
+    APP_BUNDLE="$ROOT/build/Skyfall.app"
+    if [[ ! -d "$APP_BUNDLE" ]]; then
+      echo "==> Building Skyfall.app (release)..."
+      bash "$ROOT/scripts/build_app.sh" --release
     fi
-    echo "==> Launching SkyfallApp with SKYFALL_MLX_URL=${URL}"
-    exec "$APP_BIN"
+    echo "==> Launching Skyfall.app with SKYFALL_MLX_URL=${URL}"
+    open -n --env "SKYFALL_MLX_URL=${URL}" "$APP_BUNDLE"
     ;;
   *)
     ensure_server
