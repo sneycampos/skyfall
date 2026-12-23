@@ -23,9 +23,16 @@ private let switchLabelVerbs: Set<String> = ["allow", "enable", "use"]
 /// A label that starts like this is on when the thing it names is off.
 private let negatedLabelVerbs: Set<String> = ["disable", "hide", "block", "prevent", "pause", "don", "do"]
 
-private func match(_ pattern: String, _ text: String) -> [String]? {
-    guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
-        let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text))
+private func compileSwitchRegex(_ pattern: String) -> NSRegularExpression {
+    try! NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+}
+
+private let turnOnOffFirstRegex = compileSwitchRegex("^(?:please )?(?:turn|switch) (on|off) (.+)$")
+private let turnOnOffLastRegex = compileSwitchRegex("^(?:please )?(?:turn|switch) (.+) (on|off)$")
+private let enableDisableRegex = compileSwitchRegex("^(?:please )?(enable|activate|disable|deactivate) (.+)$")
+
+private func match(_ regex: NSRegularExpression, _ text: String) -> [String]? {
+    guard let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text))
     else { return nil }
     return (1..<match.numberOfRanges).map { Range(match.range(at: $0), in: text).map { String(text[$0]) } ?? "" }
 }
@@ -34,11 +41,11 @@ private func match(_ pattern: String, _ text: String) -> [String]? {
 func switchRequest(_ part: String) -> SwitchRequest? {
     let part = part.trimmingCharacters(in: CharacterSet(charactersIn: " .,!?"))
     let name: String, on: Bool
-    if let found = match("^(?:please )?(?:turn|switch) (on|off) (.+)$", part) {
+    if let found = match(turnOnOffFirstRegex, part) {
         (name, on) = (found[1], found[0].lowercased() == "on")
-    } else if let found = match("^(?:please )?(?:turn|switch) (.+) (on|off)$", part) {
+    } else if let found = match(turnOnOffLastRegex, part) {
         (name, on) = (found[0], found[1].lowercased() == "on")
-    } else if let found = match("^(?:please )?(enable|activate|disable|deactivate) (.+)$", part) {
+    } else if let found = match(enableDisableRegex, part) {
         (name, on) = (found[1], ["enable", "activate"].contains(found[0].lowercased()))
     } else {
         return nil

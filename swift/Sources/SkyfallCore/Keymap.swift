@@ -14,7 +14,7 @@ import Foundation
 // ---------------------------------------------------------------------------
 
 /// The keymap loaded from `keymap.json` (see `defaultURL`).
-public struct Keymap {
+public struct Keymap: Sendable {
     /// Browser bundle ids: they all share one browser command block.
     public var browsers: Set<String>
     /// Commands per scope: `"*"` for every app, otherwise a bundle id.
@@ -55,9 +55,53 @@ public struct Keymap {
         return repoRoot.appendingPathComponent("keymap.json")
     }
 
+    private struct FileStamp: Equatable {
+        let mtimeSec: Int
+        let mtimeNsec: Int
+        let fileSize: off_t
+        let inode: UInt64
+    }
+
+    private final class Cache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [String: (stamp: FileStamp, keymap: Keymap)] = [:]
+
+        func get(path: String, stamp: FileStamp) -> Keymap? {
+            lock.lock()
+            defer { lock.unlock() }
+            guard let entry = entries[path], entry.stamp == stamp else { return nil }
+            return entry.keymap
+        }
+
+        func set(path: String, stamp: FileStamp, keymap: Keymap) {
+            lock.lock()
+            entries[path] = (stamp, keymap)
+            lock.unlock()
+        }
+    }
+
+    private static let cache = Cache()
+
+    private static func fileStamp(for path: URL) -> FileStamp? {
+        var st = stat()
+        guard stat(path.path, &st) == 0 else { return nil }
+        return FileStamp(
+            mtimeSec: st.st_mtimespec.tv_sec,
+            mtimeNsec: st.st_mtimespec.tv_nsec,
+            fileSize: st.st_size,
+            inode: st.st_ino
+        )
+    }
+
     /// Load `keymap.json`; `url` overrides the default location (tests).
+    /// Cached in memory keyed by path, mtime, size, and inode.
     public static func load(url: URL? = nil) throws -> Keymap {
         let path = url ?? defaultURL()
+        let key = path.standardizedFileURL.path
+        let stamp = fileStamp(for: path)
+        if let stamp, let cached = cache.get(path: key, stamp: stamp) {
+            return cached
+        }
         let text = try String(contentsOf: path, encoding: .utf8)
         guard let json = JSON.parseOptional(text) else {
             throw SkyfallError("keymap.json: bad JSON in \(path.path)")
@@ -88,7 +132,11 @@ public struct Keymap {
                 if let text = value.stringValue { descriptions[name] = text }
             }
         }
-        return Keymap(browsers: browsers, commands: commands, descriptions: descriptions, path: path)
+        let loaded = Keymap(browsers: browsers, commands: commands, descriptions: descriptions, path: path)
+        if let stamp {
+            cache.set(path: key, stamp: stamp, keymap: loaded)
+        }
+        return loaded
     }
 
     /// The command table for a bundle id: the `"*"` block, then the app's own

@@ -20,9 +20,12 @@ private let genericFieldWords: Set<String> = [
 ]
 private let recipientWords: Set<String> = ["to", "recipient", "recipients"]
 
-private func groups(_ pattern: String, _ text: String) -> [String]? {
-    guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
-        let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text))
+private func compileRegex(_ pattern: String) -> NSRegularExpression {
+    try! NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+}
+
+private func groups(_ regex: NSRegularExpression, _ text: String) -> [String]? {
+    guard let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text))
     else { return nil }
     return (1..<match.numberOfRanges).map { index in
         Range(match.range(at: index), in: text).map { String(text[$0]) } ?? ""
@@ -34,17 +37,26 @@ private func unquoted(_ text: String) -> String {
 }
 
 private let entryVerbs = "(?:type|write|enter|put|input|fill in|fill out|set|add)"
+private let mailFieldEnd = "(?= with | about | saying | that | called |$)"
+
+private let fillSetRegex = compileRegex("^(?:fill in|fill out|fill|set) (?:the |my )?(.+?) (?:field|box) (?:with|to) (.+)$")
+private let cursorFocusRegex = compileRegex("\\b(cursor|caret|focus)\\b")
+private let entryIntoRegex = compileRegex("^(?:\(entryVerbs) )?(.+?) (?:into|in|to|on) (?:the |my )?((?:\\S+ ){1,3}?)(?:field|box)$")
+private let mailToRegex = compileRegex("\\b(?:email|mail|message) to (.+?)\(mailFieldEnd)")
+private let forwardToRegex = compileRegex("^forward .+ to (.+?)\(mailFieldEnd)")
+private let mailSubjectRegex = compileRegex("\\bwith (?:the |a )?subject (?:line )?(.+?)(?= saying | that says |$)")
+private let entryVerbPrefixRegex = compileRegex("^(\(entryVerbs)) .")
 
 /// "[enter] Berlin in the city field", "fill in the city field with Berlin".
 /// The whole part is about one field, and it says "field" or "box".
 func namedFieldText(_ part: String) -> FieldText? {
     let part = part.trimmingCharacters(in: CharacterSet(charactersIn: " .,!?"))
-    if let found = groups("^(?:fill in|fill out|fill|set) (?:the |my )?(.+?) (?:field|box) (?:with|to) (.+)$", part) {
+    if let found = groups(fillSetRegex, part) {
         return FieldText(text: unquoted(found[1]), field: found[0])
     }
     // "Put the cursor in the address bar" moves the cursor and types nothing.
-    guard groups("\\b(cursor|caret|focus)\\b", part) == nil else { return nil }
-    if let found = groups("^(?:\(entryVerbs) )?(.+?) (?:into|in|to|on) (?:the |my )?((?:\\S+ ){1,3}?)(?:field|box)$", part) {
+    guard groups(cursorFocusRegex, part) == nil else { return nil }
+    if let found = groups(entryIntoRegex, part) {
         return FieldText(text: unquoted(found[0]), field: found[1].trimmingCharacters(in: .whitespaces))
     }
     return nil
@@ -53,12 +65,11 @@ func namedFieldText(_ part: String) -> FieldText? {
 /// Who a mail goes to and what its subject is, from the part that asks for it.
 func mailFieldTexts(_ part: String) -> [FieldText] {
     let part = part.trimmingCharacters(in: CharacterSet(charactersIn: " .,!?"))
-    let end = "(?= with | about | saying | that | called |$)"
     var found: [FieldText] = []
-    if let to = groups("\\b(?:email|mail|message) to (.+?)\(end)", part) ?? groups("^forward .+ to (.+?)\(end)", part) {
+    if let to = groups(mailToRegex, part) ?? groups(forwardToRegex, part) {
         found.append(FieldText(text: unquoted(to[0]), field: "to"))
     }
-    if let subject = groups("\\bwith (?:the |a )?subject (?:line )?(.+?)(?= saying | that says |$)", part) {
+    if let subject = groups(mailSubjectRegex, part) {
         found.append(FieldText(text: unquoted(subject[0]), field: "subject"))
     }
     return found
@@ -71,8 +82,8 @@ func fieldAwareParts(_ goal: String, payload: String?) -> [String] {
     var index = 0
     while index + 1 < parts.count {
         let next = parts[index + 1]
-        if groups("^(\(entryVerbs)) .", parts[index]) != nil, namedFieldText(parts[index]) == nil,
-            namedFieldText(next) != nil, groups("^(\(entryVerbs)) .", next) == nil,
+        if groups(entryVerbPrefixRegex, parts[index]) != nil, namedFieldText(parts[index]) == nil,
+            namedFieldText(next) != nil, groups(entryVerbPrefixRegex, next) == nil,
             let start = goal.range(of: parts[index]),
             let end = goal.range(of: next, range: start.upperBound..<goal.endIndex) {
             parts[index] = String(goal[start.lowerBound..<end.upperBound])
