@@ -1652,6 +1652,13 @@ private func decideStages(
                 fallback.route = route?.rawValue
                 return finish(fallback, totalStarted: totalStarted, frontAppName: frontApp?.name)
             }
+            if isQuestionRequest(args.task) {
+                return try routeTurn(
+                    .answer, activeModel, args: args, elements: elements,
+                    modelElements: modelElements, phrase: phrase, summary: summary,
+                    note: note, timings: &timings, frontApp: frontApp, totalStarted: totalStarted
+                )
+            }
             if namesVisibleTarget(args.task), !args.noVision {
                 var looked = try routeTurn(
                     .click, activeModel, args: args, elements: elements,

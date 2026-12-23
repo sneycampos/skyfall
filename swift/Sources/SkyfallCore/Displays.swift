@@ -105,7 +105,7 @@ public func frontWindowFrame(pid: pid_t) -> CGRect? {
         guard layer == 0 else { continue }
         guard let bounds = window[kCGWindowBounds as String] as? NSDictionary,
             let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
-            frame.width > 1, frame.height > 1
+            frame.width >= 100, frame.height >= 60
         else { continue }
         return frame
     }
