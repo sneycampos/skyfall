@@ -15,7 +15,8 @@ URL="http://127.0.0.1:${PORT}"
 PID_FILE="/tmp/skyfall-mlx-${PORT}.pid"
 LOG_FILE="/tmp/skyfall-mlx-${PORT}.log"
 
-# Pick newest standalone fused RSI champion automatically unless overridden
+# Pick newest standalone fused RSI champion automatically unless overridden.
+# If SKYFALL_HF_REPO is set and no local model is found, download it via hf CLI.
 resolve_model() {
   if [[ -n "${SKYFALL_MLX_MODEL:-}" ]]; then
     echo "$SKYFALL_MLX_MODEL"
@@ -27,13 +28,27 @@ resolve_model() {
     "$ROOT/rsi-runs/rsi-v10/fused-model" \
     "$ROOT/rsi-runs/rsi-v9/fused-model" \
     "$ROOT/rsi-runs/rsi-v8/fused-model" \
+    "$ROOT/models/skyfall-mlx-4bit-rsi" \
     "$ROOT/models/gemma-4-E2B-it-MLX-4bit"; do
     if [[ -f "$cand/config.json" ]]; then
       echo "$cand"
       return
     fi
   done
-  echo "Error: no local MLX model found under $ROOT/rsi-runs or $ROOT/models" >&2
+  if [[ -n "${SKYFALL_HF_REPO:-}" ]]; then
+    local dest="$ROOT/models/skyfall-mlx-4bit-rsi"
+    local hf_bin="$ROOT/.venv-rsi/bin/hf"
+    [[ -x "$hf_bin" ]] || hf_bin="$(command -v hf || true)"
+    if [[ -z "$hf_bin" ]]; then
+      echo "Error: hf CLI not found; install huggingface-hub or set SKYFALL_MLX_MODEL." >&2
+      exit 1
+    fi
+    echo "==> Downloading ${SKYFALL_HF_REPO} into ${dest}..." >&2
+    "$hf_bin" download "$SKYFALL_HF_REPO" --local-dir "$dest" >&2
+    echo "$dest"
+    return
+  fi
+  echo "Error: no local MLX model found under $ROOT/rsi-runs or $ROOT/models (set SKYFALL_MLX_MODEL or SKYFALL_HF_REPO)" >&2
   exit 1
 }
 
