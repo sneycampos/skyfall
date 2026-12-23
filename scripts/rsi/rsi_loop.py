@@ -39,8 +39,11 @@ from scorer import (
     detect_lora_cut,
     evaluate_dataset,
     evaluate_dataset_from_stems,
+    evaluate_native_from_stems,
     load_lora_weights,
     precompute_eval_stems,
+    precompute_native_eval_stems,
+    resolve_native_decide_token_ids,
     resolve_target_token_ids,
     save_lora_weights,
     score_sample,
@@ -157,6 +160,7 @@ def main() -> None:
     parser.add_argument("--teacher-data", default=None, help="Optional JSONL of real Screen2AX-Tree + author-teacher samples")
     parser.add_argument("--init-adapter", default=None, help="Optional initial LoRA champion directory to warm-start Gen 0")
     parser.add_argument("--extra-eval", default=None, help="Optional disjoint dev multi-step JSONL eval included in gate")
+    parser.add_argument("--dual-mode", action="store_true", help="Jointly train Mode A (59-way fused) + Mode B (Skyfall native 52-way decide)")
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
 
@@ -180,7 +184,8 @@ def main() -> None:
     t_load = time.perf_counter()
     model, tokenizer = load(str(repo_root / args.model))
     _, target_ids_mx = resolve_target_token_ids(tokenizer)
-    print(f"Loaded MLX model in {time.perf_counter() - t_load:.2f}s (59 single-token fused targets verified)", flush=True)
+    _, native_ids_mx = resolve_native_decide_token_ids(tokenizer)
+    print(f"Loaded MLX model in {time.perf_counter() - t_load:.2f}s (59 fused + 52 native decide single-token targets verified)", flush=True)
 
     # Build or load 100% frozen held-out sets (NEVER used for training)
     if heldout_path.exists():
@@ -229,7 +234,8 @@ def main() -> None:
     cached_ho = precompute_eval_stems(model, tokenizer, heldout_samples, lora_cut, check_shuffle_n=30)
     cached_rf = precompute_eval_stems(model, tokenizer, real_fixtures, lora_cut, check_shuffle_n=17)
     cached_ex = precompute_eval_stems(model, tokenizer, extra_eval_samples, lora_cut, check_shuffle_n=0) if extra_eval_samples else None
-    print(f"Precomputed frozen eval stems (cut={lora_cut}) once in {time.perf_counter() - t_pre:.1f}s (reused every gen!)", flush=True)
+    cached_nat = precompute_native_eval_stems(model, tokenizer, extra_eval_samples, lora_cut) if (args.dual_mode and extra_eval_samples) else None
+    print(f"Precomputed frozen eval stems (cut={lora_cut}, dual_mode={args.dual_mode}) once in {time.perf_counter() - t_pre:.1f}s (reused every gen!)", flush=True)
 
     history: List[Dict] = []
     replay_pool: List[FusedSample] = []
@@ -256,12 +262,14 @@ def main() -> None:
         ho0 = evaluate_dataset_from_stems(model, target_ids_mx, cached_ho)
         rf0 = evaluate_dataset_from_stems(model, target_ids_mx, cached_rf)
         ex0 = evaluate_dataset_from_stems(model, target_ids_mx, cached_ex) if cached_ex else None
+        nat0 = evaluate_native_from_stems(model, native_ids_mx, cached_nat) if cached_nat else None
         ex0_str = f" ms_dev={ex0['acc']*100:.1f}% (wrong={ex0['wrong_actions']})" if ex0 else ""
+        nat0_str = f" nat_dev={nat0['acc']*100:.1f}% (hc={nat0['high_conf_acc']*100:.1f}%, wrong={nat0['wrong_actions']})" if nat0 else ""
         print(
             f"[Gen 0 BASELINE] heldout acc={ho0['acc']*100:.1f}% high_conf={ho0['high_conf_acc']*100:.1f}% "
             f"safety={ho0['safety_acc']*100:.1f}% wrong={ho0['wrong_action_rate']*100:.1f}% ({ho0['wrong_actions']}) "
             f"brier={ho0['brier']:.4f} shuf={ho0['shuffle_consistency']*100:.1f}% "
-            f"real17={rf0['acc']*100:.1f}% (wrong={rf0['wrong_actions']}){ex0_str} composite={ho0['composite']:.4f}",
+            f"real17={rf0['acc']*100:.1f}% (wrong={rf0['wrong_actions']}){ex0_str}{nat0_str} composite={ho0['composite']:.4f}",
             flush=True,
         )
         save_lora_weights(model, champion_dir, {"gen": 0, "rank": args.rank, "num_layers": args.num_layers})
@@ -274,19 +282,23 @@ def main() -> None:
         }
         if ex0:
             entry0["extra_eval"] = strip_results(ex0)
+        if nat0:
+            entry0["native_eval"] = nat0
         history.append(entry0)
         history_path.write_text(json.dumps(history, indent=2), encoding="utf-8")
         write_markdown_report(run_dir, history, speed_bench)
 
-    def compute_gate_score(ho_d: Dict, rf_d: Dict, ex_d: Optional[Dict]) -> float:
+    def compute_gate_score(ho_d: Dict, rf_d: Dict, ex_d: Optional[Dict], nat_d: Optional[Dict] = None) -> float:
         if ex_d is None:
             return ho_d["composite"]
+        if nat_d is not None:
+            return 0.35 * ho_d["composite"] + 0.15 * rf_d["acc"] + 0.20 * ex_d["composite"] + 0.30 * nat_d["composite"]
         return 0.45 * ho_d["composite"] + 0.20 * rf_d["acc"] + 0.35 * ex_d["composite"]
 
     # Track champion metrics
     champs = [h for h in history if h["status"] in ("BASELINE", "ACCEPTED")]
     best_ho = champs[-1]["heldout"]
-    best_gate = compute_gate_score(best_ho, champs[-1]["real_fixtures"], champs[-1].get("extra_eval"))
+    best_gate = compute_gate_score(best_ho, champs[-1]["real_fixtures"], champs[-1].get("extra_eval"), champs[-1].get("native_eval"))
     best_wrong_rate = best_ho["wrong_action_rate"]
     last_cat_stats = best_ho["by_category"]
 
@@ -378,14 +390,30 @@ def main() -> None:
             flush=True,
         )
 
-        # 4. Joint QLoRA training: fused 59-way + binary verify + generate (payload/routePrompt)
-        aux_verify, aux_gen = generate_aux_tasks(n_verify=24, n_gen=24, seed=rollout_seed + 77)
+        # 4. Joint QLoRA training: Mode A (59-way fused) + optional Mode B (52-way native decide) + verify + generate
+        aux_verify, aux_gen = generate_aux_tasks(n_verify=20, n_gen=24, seed=rollout_seed + 77)
+        native_curated: List[Tuple[FusedSample, float]] = []
+        if args.dual_mode:
+            # Build a rich Mode B (native decide) batch from multi-step teacher + curated clicks/absents
+            nat_pool: List[Tuple[FusedSample, float]] = []
+            for s, w in curated[:70]:
+                nat_pool.append((s, w))
+            if teacher_pool:
+                for s in rng.sample(teacher_pool, min(70, len(teacher_pool))):
+                    nat_pool.append((s, 1.15))
+            rng.shuffle(nat_pool)
+            native_curated = nat_pool[:90]
+            # Keep total step count crisp by taking 90 fused + 90 native = 180 core samples
+            curated_for_train = curated[:90]
+        else:
+            curated_for_train = curated
         gen_lr = current_lr * (0.88 ** (gen - 1))
         train_stats = train_qlora_generation(
             model,
             tokenizer,
             target_ids_mx,
-            curated,
+            curated_for_train,
+            native_samples=native_curated,
             verify_samples=aux_verify,
             generate_samples=aux_gen,
             lr=gen_lr,
@@ -402,12 +430,13 @@ def main() -> None:
             flush=True,
         )
 
-        # 5. Strict Frozen Held-Out + Real-Fixture (+ optional Multi-Step Dev) Gate
+        # 5. Strict Frozen Held-Out + Real-Fixture (+ optional Multi-Step Dev + Mode B Native) Gate
         model.eval()
         ho = evaluate_dataset_from_stems(model, target_ids_mx, cached_ho)
         rf = evaluate_dataset_from_stems(model, target_ids_mx, cached_rf)
         ex = evaluate_dataset_from_stems(model, target_ids_mx, cached_ex) if cached_ex else None
-        gate_score = compute_gate_score(ho, rf, ex)
+        nat = evaluate_native_from_stems(model, native_ids_mx, cached_nat) if cached_nat else None
+        gate_score = compute_gate_score(ho, rf, ex, nat)
 
         # Accept if gate_score improved AND held-out safety/accuracy did not regress
         if extra_eval_samples:
@@ -441,11 +470,12 @@ def main() -> None:
 
         total_gen_s = time.perf_counter() - gen_t0
         ex_str = f" ms_dev={ex['acc']*100:.1f}% (wrong={ex['wrong_actions']})" if ex else ""
+        nat_str = f" nat_dev={nat['acc']*100:.1f}% (hc={nat['high_conf_acc']*100:.1f}%, wrong={nat['wrong_actions']})" if nat else ""
         print(
             f"[Gen {gen} {status} in {total_gen_s:.1f}s] heldout acc={ho['acc']*100:.1f}% "
             f"high_conf={ho['high_conf_acc']*100:.1f}% safety={ho['safety_acc']*100:.1f}% "
             f"wrong={ho['wrong_action_rate']*100:.1f}% ({ho['wrong_actions']}) brier={ho['brier']:.4f} "
-            f"shuf={ho['shuffle_consistency']*100:.1f}% real17={rf['acc']*100:.1f}% (wrong={rf['wrong_actions']}){ex_str} "
+            f"shuf={ho['shuffle_consistency']*100:.1f}% real17={rf['acc']*100:.1f}% (wrong={rf['wrong_actions']}){ex_str}{nat_str} "
             f"gate={gate_score:.4f} (best={best_gate:.4f})",
             flush=True,
         )
@@ -464,6 +494,8 @@ def main() -> None:
         }
         if ex:
             entry["extra_eval"] = strip_results(ex)
+        if nat:
+            entry["native_eval"] = nat
         history.append(entry)
         history_path.write_text(json.dumps(history, indent=2), encoding="utf-8")
         write_markdown_report(run_dir, history, speed_bench)

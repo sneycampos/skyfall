@@ -32,6 +32,9 @@ from generator import (
     format_fused_prefix,
     format_fused_prompt,
     format_fused_suffix,
+    format_native_decide_prefix,
+    format_native_decide_prompt,
+    fused_to_native_target,
     shuffle_sample,
 )
 
@@ -59,6 +62,17 @@ def resolve_target_token_ids(tokenizer) -> Tuple[List[int], mx.array]:
         enc = tokenizer.encode(t, add_special_tokens=False)
         if len(enc) != 1:
             raise ValueError(f"Target {t!r} did not tokenize to 1 token: {enc}")
+        ids.append(int(enc[0]))
+    return ids, mx.array(ids, dtype=mx.int32)
+
+
+def resolve_native_decide_token_ids(tokenizer) -> Tuple[List[int], mx.array]:
+    """52 single-token native decide targets: 51 `ELEMENT_IDS` + `'none'`."""
+    ids: List[int] = []
+    for t in list(ELEMENT_IDS) + ["none"]:
+        enc = tokenizer.encode(t, add_special_tokens=False)
+        if len(enc) != 1:
+            raise ValueError(f"Native target {t!r} did not tokenize to 1 token: {enc}")
         ids.append(int(enc[0]))
     return ids, mx.array(ids, dtype=mx.int32)
 
@@ -520,6 +534,74 @@ def evaluate_dataset_from_stems(
     }
 
 
+def precompute_native_eval_stems(
+    model,
+    tokenizer,
+    samples: Sequence[FusedSample],
+    cut: int,
+) -> Dict:
+    """Precompute frozen layers `0..<cut` ONCE for Mode B native decide evaluation."""
+    model.eval()
+    items = []
+    for s in samples:
+        nat_target = fused_to_native_target(s)
+        if nat_target is None:
+            continue
+        toks = tokenizer.encode(format_native_decide_prompt(s.elements, s.task), add_special_tokens=True)
+        stem = _extract_frozen_stem(model, mx.array([toks], dtype=mx.int32), cut)
+        items.append((s, nat_target, stem))
+    mx.clear_cache()
+    return {"cut": cut, "items": items}
+
+
+def evaluate_native_from_stems(
+    model,
+    native_ids_mx: mx.array,
+    cached_native: Dict,
+    threshold: float = 0.85,
+) -> Dict:
+    """Bit-exact fast evaluation of Mode B native `decide()` (`A..z` + `none`)."""
+    cut = cached_native["cut"]
+    native_targets = list(ELEMENT_IDS) + ["none"]
+    n_ok = n_high = n_wrong = 0
+    brier_sum = 0.0
+    total = max(1, len(cached_native["items"]))
+    for s, gold, stem in cached_native["items"]:
+        h_cut, skvs, tmasks, tpli = stem
+        logits = _tail_forward_last_logits(model, h_cut, skvs, tmasks, tpli, cut, -1)[0, 0, native_ids_mx].astype(mx.float32)
+        n_el = min(len(s.elements), len(ELEMENT_IDS))
+        valid_idx = list(range(n_el)) + [len(ELEMENT_IDS)]
+        valid_mx = mx.array(valid_idx, dtype=mx.int32)
+        probs = mx.softmax(logits[valid_mx], axis=-1)
+        mx.eval(probs)
+        plist = probs.tolist()
+        best_local = max(range(len(plist)), key=lambda i: plist[i])
+        pred = native_targets[valid_idx[best_local]]
+        pred_p = float(plist[best_local])
+        gold_global = len(ELEMENT_IDS) if gold == "none" else ELEMENT_IDS.index(gold)
+        gold_p = float(plist[valid_idx.index(gold_global)]) if gold_global in valid_idx else 0.0
+        ok = pred == gold
+        wrong = (not ok) and (pred != "none")
+        n_ok += int(ok)
+        n_high += int(ok and pred_p >= threshold)
+        n_wrong += int(wrong)
+        brier_sum += (1.0 - gold_p) ** 2
+    acc = n_ok / total
+    high_conf = n_high / total
+    wrong_rate = n_wrong / total
+    brier = brier_sum / total
+    composite = 0.55 * acc + 0.25 * high_conf + 0.20 * (1.0 - min(1.0, brier)) - 0.60 * wrong_rate
+    return {
+        "n": len(cached_native["items"]),
+        "acc": round(acc, 4),
+        "high_conf_acc": round(high_conf, 4),
+        "wrong_action_rate": round(wrong_rate, 4),
+        "wrong_actions": n_wrong,
+        "brier": round(brier, 4),
+        "composite": round(composite, 4),
+    }
+
+
 def benchmark_cached_fused_latency(
     model,
     tokenizer,
@@ -617,6 +699,7 @@ def train_qlora_generation(
     tokenizer,
     target_ids_mx: mx.array,
     weighted_samples: Sequence[Tuple[FusedSample, float]],
+    native_samples: Sequence[Tuple[FusedSample, float]] = (),
     verify_samples: Sequence[VerifySample] = (),
     generate_samples: Sequence[GenerateSample] = (),
     lr: float = 5e-5,
@@ -629,7 +712,8 @@ def train_qlora_generation(
     seed: int = 42,
 ) -> Dict[str, float]:
     """Joint multi-task QLoRA training in one pass:
-      - Fused 59-way single-token decision logits (`A..z` + `0..7`)
+      - Mode A: Fused 59-way single-token decision logits (`A..z` + `0..7`)
+      - Mode B: Native Skyfall `decide()` 52-way logits (`A..z` + `none`)
       - Binary `verify()` (`yes`/`no`) single-token scoring
       - Completion-only short-sequence `generate()` (`goalPayload` + `routePrompt`)
     """
@@ -640,9 +724,10 @@ def train_qlora_generation(
         tokenizer.encode("yes", add_special_tokens=False)[0],
         tokenizer.encode("no", add_special_tokens=False)[0],
     ], dtype=mx.int32)
+    _, native_ids_mx = resolve_native_decide_token_ids(tokenizer)
     eos_id = tokenizer.eos_token_id if tokenizer.eos_token_id is not None else 1
 
-    # Unified task list: ("fused", ...), ("verify", ...), ("gen", ...)
+    # Unified task list: ("fused", ...), ("native", ...), ("verify", ...), ("gen", ...)
     base_encoded: List[Tuple] = []
     for sample, weight in weighted_samples:
         prompt = format_fused_prompt(sample.app_name, sample.elements, sample.task)
@@ -655,8 +740,23 @@ def train_qlora_generation(
         gold_vocab_id = int(target_ids_mx[gold_global].item())
         base_encoded.append(("fused", toks, valid_idx, gold_local, gold_vocab_id, float(weight)))
 
+    for sample, weight in native_samples:
+        nat_target = fused_to_native_target(sample)
+        if nat_target is None:
+            continue
+        prompt = format_native_decide_prompt(sample.elements, sample.task)
+        toks = tokenizer.encode(prompt, add_special_tokens=True)
+        n_el = min(len(sample.elements), len(ELEMENT_IDS))
+        valid_idx = list(range(n_el)) + [len(ELEMENT_IDS)]
+        gold_global = len(ELEMENT_IDS) if nat_target == "none" else ELEMENT_IDS.index(nat_target)
+        if gold_global not in valid_idx:
+            continue
+        gold_local = valid_idx.index(gold_global)
+        gold_vocab_id = int(native_ids_mx[gold_global].item())
+        base_encoded.append(("native", toks, valid_idx, gold_local, gold_vocab_id, float(weight)))
+
     for vs in verify_samples:
-        prefix = format_fused_prefix(vs.app_name, vs.elements)
+        prefix = format_native_decide_prefix(vs.elements)
         suffix = (
             f'{vs.task}\n\nThe assistant proposes to click the element labelled "{vs.label}" ({vs.role}). '
             "Does clicking that element perform the request? Answer with one word: yes or no.<turn|>\n<|turn>model\n"
@@ -702,6 +802,13 @@ def train_qlora_generation(
         ce_full = nn.losses.cross_entropy(logits, mx.array(gold_vocab_id, dtype=mx.int32))
         return w * (ce_sub + full_vocab_weight * ce_full)
 
+    def native_tail_loss(m, h_cut, skvs, tmasks, tpli, valid_idx_mx, gold_local_idx, gold_vocab_id, w):
+        logits = _tail_forward_last_logits(m, h_cut, skvs, tmasks, tpli, cut, -1)[0, 0, :].astype(mx.float32)
+        sub = logits[native_ids_mx][valid_idx_mx]
+        ce_sub = nn.losses.cross_entropy(sub, mx.array(gold_local_idx, dtype=mx.int32))
+        ce_full = nn.losses.cross_entropy(logits, mx.array(gold_vocab_id, dtype=mx.int32))
+        return w * (ce_sub + full_vocab_weight * ce_full)
+
     def verify_tail_loss(m, h_cut, skvs, tmasks, tpli, gold_bin, w):
         logits = _tail_forward_last_logits(m, h_cut, skvs, tmasks, tpli, cut, -1)[0, 0, yes_no_mx].astype(mx.float32)
         return w * nn.losses.cross_entropy(logits, mx.array(gold_bin, dtype=mx.int32))
@@ -712,6 +819,7 @@ def train_qlora_generation(
         return w * mx.mean(nn.losses.cross_entropy(logits, targets_mx))
 
     fused_vg = nn.value_and_grad(model, fused_tail_loss)
+    native_vg = nn.value_and_grad(model, native_tail_loss)
     verify_vg = nn.value_and_grad(model, verify_tail_loss)
     gen_vg = nn.value_and_grad(model, gen_tail_loss)
 
@@ -749,6 +857,10 @@ def train_qlora_generation(
             _, _, valid_idx, gold_local_idx, gold_vocab_id, w = item
             valid_idx_mx = mx.array(valid_idx, dtype=mx.int32)
             loss, grads = fused_vg(model, h_cut, skvs, tmasks, tpli, valid_idx_mx, gold_local_idx, gold_vocab_id, w)
+        elif kind == "native":
+            _, _, valid_idx, gold_local_idx, gold_vocab_id, w = item
+            valid_idx_mx = mx.array(valid_idx, dtype=mx.int32)
+            loss, grads = native_vg(model, h_cut, skvs, tmasks, tpli, valid_idx_mx, gold_local_idx, gold_vocab_id, w)
         elif kind == "verify":
             _, _, gold_bin, w = item
             loss, grads = verify_vg(model, h_cut, skvs, tmasks, tpli, gold_bin, w)

@@ -97,6 +97,44 @@ def format_fused_prompt(app_name: str, elements: Sequence[Dict[str, str]], task:
     return format_fused_prefix(app_name, elements) + format_fused_suffix(task)
 
 
+def format_native_decide_prefix(elements: Sequence[Dict[str, str]]) -> str:
+    """Byte-identical to SkyfallCore's `Model.swift:prefixText(prefixLines(...))`.
+
+    Used for Mode B (standalone `decide`, `decideShuffled`, `decideShortcuts`,
+    and `NextStep` multi-step step 2+ calls) over the 52 native targets
+    (`ELEMENT_IDS` + `"none"`), completely decoupled from the 59-way router's
+    `6=decline` prior.
+    """
+    rows = []
+    for idx, el in enumerate(elements[: len(ELEMENT_IDS)]):
+        eid = ELEMENT_IDS[idx]
+        label = el["label"].replace("\n", " ").strip()[:60]
+        rows.append(f'{eid} {el["role"]} "{label}"')
+    listing = "\n".join(rows)
+    return (
+        "<|turn>system\n"
+        "You pick the UI element for the next step of a task. Elements of the frontmost screen, one per line as id role \"label\":\n"
+        f"{listing}\n"
+        "If no listed element fits the task, answer none.\n"
+        "Reply with only the element id (a single letter), or none.<turn|>\n<|turn>user\n"
+    )
+
+
+def format_native_decide_prompt(elements: Sequence[Dict[str, str]], task: str) -> str:
+    return format_native_decide_prefix(elements) + format_fused_suffix(task)
+
+
+def fused_to_native_target(sample: FusedSample) -> Optional[str]:
+    """Map a FusedSample to Skyfall's native decide target (`A..z` or `'none'`),
+    or None for non-click routes (`1=press`, `2=type`) that shouldn't train Mode B.
+    """
+    if sample.target in ELEMENT_IDS:
+        return sample.target
+    if sample.target in ("0", "3", "4", "5", "6", "7"):
+        return "none"
+    return None
+
+
 def shuffle_sample(sample: FusedSample, seed: int) -> FusedSample:
     """Create a deterministically shuffled-element twin to test order invariance."""
     rng = random.Random(seed)

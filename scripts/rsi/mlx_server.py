@@ -28,8 +28,14 @@ from generator import (
     ROUTE_DIGITS,
     format_fused_prefix,
     format_fused_suffix,
+    format_native_decide_prefix,
 )
-from scorer import apply_lora, load_lora_weights, resolve_target_token_ids
+from scorer import (
+    apply_lora,
+    load_lora_weights,
+    resolve_native_decide_token_ids,
+    resolve_target_token_ids,
+)
 
 ITEM_RE = re.compile(r'^([A-Za-z0-9_]+)(?:\s+"(.*)")?$')
 
@@ -71,6 +77,7 @@ class MlxEngine:
             print(f"Loaded RSI adapter from {adapter_dir} (rank={rank}, layers={num_layers})", flush=True)
         self.load_ms = (time.perf_counter() - t0) * 1000.0
         _, self.target_ids_mx = resolve_target_token_ids(self.tokenizer)
+        _, self.native_ids_mx = resolve_native_decide_token_ids(self.tokenizer)
         self.yes_no_mx = mx.array([
             self.tokenizer.encode("yes", add_special_tokens=False)[0],
             self.tokenizer.encode("no", add_special_tokens=False)[0],
@@ -174,46 +181,30 @@ class MlxEngine:
                 if f_idx < len(f_els) and f_idx < len(elements) and f_els[f_idx]["label"] == elements[f_idx]["label"]:
                     return {"index": f_idx, "p": f_p, "prefill_ms": 0.0, "decide_ms": 0.0, "reused_fused": True}
 
-        # Otherwise run exact single-pass scoring on the element list (used by
-        # decideShuffled, decideShortcuts, and NextStep multi-step direct decide!).
-        # Include the non-click "absent/other" route digits {0=none, 3=scroll,
-        # 4=open, 5=answer, 6=decline, 7=ask} in the softmax so probability mass
-        # the fused model places on "not on this screen" (decline/scroll/open/ask)
-        # is properly aggregated into `none` instead of being masked out and
-        # forcing a hallucinated element click.
+        # Mode B: Skyfall's exact native `decide` prompt (`A..z` + `"none"`),
+        # completely free of the 59-way router's `6=decline` prior so NextStep
+        # multi-step calls, decideShuffled, and decideShortcuts are crisply calibrated!
         n_el = min(len(elements), len(ELEMENT_IDS))
-        # Preserve frontmost app for multi-step decides within the same app;
-        # only fall back to "macOS" for shortcut lists.
-        app_for_decide = "macOS" if slot == "shortcut" else self.last_app
-        prefix = format_fused_prefix(app_for_decide, elements[:n_el])
+        prefix = format_native_decide_prefix(elements[:n_el])
         base_cache, prefill_ms = self._get_or_prefill(slot, prefix)
-        # Aggregate absent/impossible mass (`0=none`, `6=decline`) into `none`
-        # without letting `open`/`scroll`/`answer`/`ask` steal clicks from
-        # visible controls (e.g. "turn off Bluetooth" on AXRow "Bluetooth").
-        non_click_digits = [
-            len(ELEMENT_IDS) + offset
-            for offset in (0, 6)  # 0=none, 6=decline
-        ]
-        valid_idx = list(range(n_el)) + non_click_digits
+        valid_idx = list(range(n_el)) + [len(ELEMENT_IDS)]
         valid_mx = mx.array(valid_idx, dtype=mx.int32)
 
         t0 = time.perf_counter()
         sx = mx.array([self.tokenizer.encode(format_fused_suffix(task), add_special_tokens=False)], dtype=mx.int32)
         c = copy.deepcopy(base_cache)
-        logits = self.model(sx, cache=c)[0, -1, self.target_ids_mx].astype(mx.float32)
+        logits = self.model(sx, cache=c)[0, -1, self.native_ids_mx].astype(mx.float32)
         probs = mx.softmax(logits[valid_mx], axis=-1)
         mx.eval(probs)
         decide_ms = (time.perf_counter() - t0) * 1000.0
 
         plist = probs.tolist()
-        p_none = float(sum(plist[n_el:]))
         if n_el == 0:
-            return {"index": None, "p": p_none, "prefill_ms": prefill_ms, "decide_ms": decide_ms, "reused_fused": False}
-        best_el = max(range(n_el), key=lambda i: plist[i])
-        best_el_p = float(plist[best_el])
-        if p_none >= best_el_p:
-            return {"index": None, "p": p_none, "prefill_ms": prefill_ms, "decide_ms": decide_ms, "reused_fused": False}
-        return {"index": best_el, "p": best_el_p, "prefill_ms": prefill_ms, "decide_ms": decide_ms, "reused_fused": False}
+            return {"index": None, "p": float(plist[0]), "prefill_ms": prefill_ms, "decide_ms": decide_ms, "reused_fused": False}
+        best_local = max(range(len(plist)), key=lambda i: plist[i])
+        p = float(plist[best_local])
+        index = None if best_local == n_el else best_local
+        return {"index": index, "p": p, "prefill_ms": prefill_ms, "decide_ms": decide_ms, "reused_fused": False}
 
     def generate_text(self, prompt: str, max_tokens: int) -> Dict:
         # Properly format Gemma 4 turn tags for both plain prompts (like
@@ -240,8 +231,8 @@ class MlxEngine:
         return {"text": text, "first_token_ms": first_ms or total_ms, "total_ms": total_ms}
 
     def verify(self, label: str, role: str, task: str) -> Dict:
-        prefix = format_fused_prefix(self.last_app, self.last_elements)
-        base_cache, _ = self._get_or_prefill("fused", prefix)
+        prefix = format_native_decide_prefix(self.last_elements)
+        base_cache, _ = self._get_or_prefill("base", prefix)
         suffix = (
             f'{task}\n\nThe assistant proposes to click the element labelled "{label}" ({role}). '
             "Does clicking that element perform the request? Answer with one word: yes or no.<turn|>\n<|turn>model\n"
@@ -298,7 +289,7 @@ def main() -> None:
                 elif self.path == "/prepare":
                     els = body.get("elements", [])
                     slot = body.get("slot", "base")
-                    prefix = format_fused_prefix(engine.last_app, els[: len(ELEMENT_IDS)])
+                    prefix = format_native_decide_prefix(els[: len(ELEMENT_IDS)])
                     _, ms = engine._get_or_prefill(slot, prefix)
                     self._send(200, {"prefill_ms": ms})
                 elif self.path == "/decide":
