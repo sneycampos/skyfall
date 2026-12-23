@@ -119,7 +119,7 @@ public let VISIBLE_TARGET_NOUNS: Set<String> = [
 
 /// Portuguese click verbs that name an explicit screen target request.
 public let PORTUGUESE_CLICK_VERBS: Set<String> = [
-    "clica", "clique", "clicar", "aperta", "aperte", "toca", "toque",
+    "clica", "clique", "clicar", "aperta", "aperte",
 ]
 
 /// True when the request's object is something only vision can see or an
@@ -188,7 +188,7 @@ private let backingOut: Set<String> = [
 
 /// True when a dialog says that agreeing does something that cannot be taken
 /// back.
-func isRiskyDialog(_ text: String?) -> Bool {
+public func isRiskyDialog(_ text: String?) -> Bool {
     guard let text else { return false }
     return DIALOG_RISKS.contains { containsPhrase(haystack: text, needle: $0) }
 }

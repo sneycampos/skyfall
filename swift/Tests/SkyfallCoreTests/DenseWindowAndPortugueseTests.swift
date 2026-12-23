@@ -77,10 +77,15 @@ private func denseArgs(task: String, noVision: Bool = true, routeThreshold: Doub
 
         let task = "clica no video do thebausffs"
         let screen = screenCandidates(elements, task: task)
-        #expect(screen.top.first?.label == "Thebausffs - Sion Top")
+        #expect(screen.top.prefix(3).contains { $0.label == "Thebausffs - Sion Top" })
 
         let summary = smartRouterSummary(elements, task: task)
-        #expect(summary.hasPrefix("AXLink \"Thebausffs - Sion Top\""))
+        #expect(summary.contains("AXLink \"Thebausffs - Sion Top\""))
+
+        // English "No" dialog button stays rankable on dense windows.
+        elements[75] = makeElement("No", role: "AXButton")
+        let noScreen = screenCandidates(elements, task: "click No")
+        #expect(noScreen.top.first?.label == "No")
 
         let model = SpyRouterModel(route: .decline, p: 0.95)
         var any: (any Model)? = model
@@ -203,14 +208,13 @@ private func denseArgs(task: String, noVision: Bool = true, routeThreshold: Doub
             "clicar no menu",
             "aperta Enter",
             "aperte o botão",
-            "toca em Avançar",
-            "toque no ícone",
             "click on contato buttom",
             "abre o vídeo",
         ] {
             #expect(namesVisibleTarget(task), "expected visible target: \(task)")
         }
         #expect(!namesVisibleTarget("press 7"))
+        #expect(!namesVisibleTarget("toca uma música"))
         #expect(!namesVisibleTarget("book me a flight to Rome"))
     }
 
@@ -228,6 +232,7 @@ private func denseArgs(task: String, noVision: Bool = true, routeThreshold: Doub
             )
             #expect(decision.route == Route.click.rawValue, "task=\(task)")
             #expect(decision.stage == .vision, "task=\(task)")
+            #expect(decision.needsConfirmation, "low-confidence vision fallback must confirm: \(task)")
             #expect(model.groundCalls >= 1, "task=\(task)")
             guard case .clickPoint? = decision.actions.first else {
                 Issue.record("expected .clickPoint for \(task), got \(decision.actions)")

@@ -182,6 +182,21 @@ public enum AXActions {
         return hit
     }
 
+    /// Read the live AX element under `point` in `pid` for safety inspection.
+    static func hitElement(at point: CGPoint, pid: pid_t) -> Element? {
+        guard AXIsProcessTrusted(), let hit = element(at: point, pid: pid, label: nil) else { return nil }
+        let role = string(hit, kAXRoleAttribute as String) ?? ""
+        let label = string(hit, kAXTitleAttribute as String)
+            ?? string(hit, kAXDescriptionAttribute as String)
+            ?? string(hit, kAXValueAttribute as String) ?? ""
+        guard !role.isEmpty || !label.isEmpty else { return nil }
+        return Element(
+            id: "", role: role, label: label,
+            x: Double(point.x), y: Double(point.y), width: 1, height: 1, enabled: true,
+            ref: AXRef(hit)
+        )
+    }
+
     /// The app whose window lies over `point` when the click is meant for
     /// `pid` (or for `element`, which can belong to a helper of that app); nil
     /// when nothing is in the way. The window list alone would report overlays

@@ -50,14 +50,14 @@ private let synonymGroups: [String: Set<Int>] = {
 let rankingStopWords: Set<String> = STOP_WORDS.union([
     "to", "of", "in", "on", "for", "and", "it", "me", "this", "that", "with", "is", "at",
     "please", "click", "press", "tap",
-    // Portuguese filler and action words.
+    // Portuguese filler and action words (keep English `"no"` and `"video"` rankable).
     "clica", "clique", "clicar", "abre", "abrir", "aperta", "aperte",
-    "toca", "toque", "seleciona", "selecione",
-    "no", "na", "nos", "nas", "do", "da", "dos", "das",
+    "seleciona", "selecione",
+    "na", "nos", "nas", "do", "da", "dos", "das",
     "em", "para", "pra", "por",
     "um", "uma", "uns", "umas", "o", "a", "os", "as",
     "de", "e", "ou", "com", "esse", "essa", "este", "esta",
-    "botao", "botão", "buttom", "video", "vídeo", "pagina", "página", "tela",
+    "botao", "botão", "buttom", "vídeo", "pagina", "página", "tela",
 ])
 
 /// How well a label answers the request's words: shared words first, then

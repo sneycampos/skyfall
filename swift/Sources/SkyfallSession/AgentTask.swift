@@ -565,20 +565,19 @@ extension RealSession {
         guard CGPreflightScreenCaptureAccess() else {
             return AgentReply("Skyfall has no Screen Recording permission. The person can give it in System Settings.", isError: true)
         }
-        guard let picture = await windowPicture(pid: target.pid) else {
+        guard let captured = await windowPictureWithFrame(pid: target.pid) else {
             return AgentReply("\(target.appName) shows no window.", isError: true)
         }
         guard annotated else {
             var reply = AgentReply("The front window of \(target.appName).")
-            reply.picture = picture
+            reply.picture = captured.data
             return reply
         }
         guard let screen = await readWindow(target),
-            let frame = (targetOverride == nil ? workingWindowFrame(pid: target.pid) : nil),
-            frame.width > 0, frame.height > 0
+            captured.frame.width > 0, captured.frame.height > 0
         else {
             var reply = AgentReply("The front window of \(target.appName) (control annotation unavailable for this window).")
-            reply.picture = picture
+            reply.picture = captured.data
             return reply
         }
         let place = AgentMemory.Place(pid: target.pid, app: target.appName)
@@ -589,9 +588,9 @@ extension RealSession {
             copy.id = memory.id(of: element, in: place)
             return copy
         }
-        guard let result = annotateWindowJPEG(picture, elements: markedElements, windowFrame: frame) else {
+        guard let result = annotateWindowJPEG(captured.data, elements: markedElements, windowFrame: captured.frame) else {
             var reply = AgentReply("The front window of \(target.appName) (could not annotate controls).")
-            reply.picture = picture
+            reply.picture = captured.data
             return reply
         }
         var reply = AgentReply(

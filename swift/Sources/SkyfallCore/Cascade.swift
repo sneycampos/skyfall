@@ -1653,11 +1653,16 @@ private func decideStages(
                 return finish(fallback, totalStarted: totalStarted, frontAppName: frontApp?.name)
             }
             if namesVisibleTarget(args.task), !args.noVision {
-                return try routeTurn(
+                var looked = try routeTurn(
                     .click, activeModel, args: args, elements: elements,
                     modelElements: modelElements, phrase: phrase, summary: summary,
-                    note: note, timings: &timings, frontApp: frontApp, totalStarted: totalStarted
+                    note: note, timings: &timings, frontApp: frontApp, totalStarted: totalStarted,
+                    skipElementDecide: true
                 )
+                if case .clickPoint? = looked.actions.first {
+                    looked.needsConfirmation = true
+                }
+                return looked
             }
             var result = baseDecision(
                 task: args.task, stage: .model, element: nil, click: nil, p: nil,
@@ -1692,7 +1697,8 @@ private func decideStages(
 func routeTurn(
     _ route: Route, _ model: any Model, args: ActArgs, elements: [Element],
     modelElements: [ModelElement], phrase: String, summary: String, note: String?,
-    timings: inout Timings, frontApp: FrontAppInfo?, totalStarted: DispatchTime
+    timings: inout Timings, frontApp: FrontAppInfo?, totalStarted: DispatchTime,
+    skipElementDecide: Bool = false
 ) throws -> Decision {
     var note = note
     func ask(_ question: String) -> Decision {
@@ -1707,49 +1713,51 @@ func routeTurn(
 
     switch route {
     case .click:
-        prepareModel(model: model, elements: modelElements, timings: &timings)
-        let decision = try model.decide(modelElements, task: args.task, shortlist: args.shortlist)
-        timings.decideMs = decision.decideMs
-        if decision.index == nil || decision.p < args.threshold,
-            let found = try overflowPick(model, args: args, note: &note, timings: &timings) {
-            let (x, y) = found.element.center
-            var result = baseDecision(
-                task: args.task, stage: .model, element: found.element,
-                click: Click(x: x, y: y), p: found.p, timings: timings, note: note
-            )
-            result.route = route.rawValue
-            result.actions = [.click(element: found.element, x: x, y: y)]
-            return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
-        }
-        if let index = decision.index, decision.p >= args.threshold, index < elements.count {
-            let element = elements[index]
-            let askQuestion = try safetyQuestion(
-                index: index, element: element, model: model, modelElements: modelElements,
-                args: args, note: &note, timings: &timings
-            )
-            let (x, y) = element.center
-            var result = baseDecision(
-                task: args.task, stage: .model, element: element,
-                click: Click(x: x, y: y), p: decision.p, timings: timings, note: note
-            )
-            result.route = route.rawValue
-            if let askQuestion {
-                result.actions = [.ask(question: askQuestion)]
-            } else {
-                result.actions = [.click(element: element, x: x, y: y)]
+        if !skipElementDecide {
+            prepareModel(model: model, elements: modelElements, timings: &timings)
+            let decision = try model.decide(modelElements, task: args.task, shortlist: args.shortlist)
+            timings.decideMs = decision.decideMs
+            if decision.index == nil || decision.p < args.threshold,
+                let found = try overflowPick(model, args: args, note: &note, timings: &timings) {
+                let (x, y) = found.element.center
+                var result = baseDecision(
+                    task: args.task, stage: .model, element: found.element,
+                    click: Click(x: x, y: y), p: found.p, timings: timings, note: note
+                )
+                result.route = route.rawValue
+                result.actions = [.click(element: found.element, x: x, y: y)]
+                return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
             }
-            return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
-        }
-        // Below the threshold, or no element: the request must name a visible
-        // target for vision grounding to take over.
-        if let index = decision.index {
-            note = note.map {
-                "\($0); model stage: picked \(elements[index].label) with p = \(rustDoubleString(decision.p)) (threshold \(rustDoubleString(args.threshold)))"
-            } ?? "model stage: picked \(elements[index].label) with p = \(rustDoubleString(decision.p)) (threshold \(rustDoubleString(args.threshold)))"
-        } else {
-            note = note.map {
-                "\($0); model stage: answered none with p = \(rustDoubleString(decision.p))"
-            } ?? "model stage: answered none with p = \(rustDoubleString(decision.p))"
+            if let index = decision.index, decision.p >= args.threshold, index < elements.count {
+                let element = elements[index]
+                let askQuestion = try safetyQuestion(
+                    index: index, element: element, model: model, modelElements: modelElements,
+                    args: args, note: &note, timings: &timings
+                )
+                let (x, y) = element.center
+                var result = baseDecision(
+                    task: args.task, stage: .model, element: element,
+                    click: Click(x: x, y: y), p: decision.p, timings: timings, note: note
+                )
+                result.route = route.rawValue
+                if let askQuestion {
+                    result.actions = [.ask(question: askQuestion)]
+                } else {
+                    result.actions = [.click(element: element, x: x, y: y)]
+                }
+                return finish(result, totalStarted: totalStarted, frontAppName: frontApp?.name)
+            }
+            // Below the threshold, or no element: the request must name a visible
+            // target for vision grounding to take over.
+            if let index = decision.index {
+                note = note.map {
+                    "\($0); model stage: picked \(elements[index].label) with p = \(rustDoubleString(decision.p)) (threshold \(rustDoubleString(args.threshold)))"
+                } ?? "model stage: picked \(elements[index].label) with p = \(rustDoubleString(decision.p)) (threshold \(rustDoubleString(args.threshold)))"
+            } else {
+                note = note.map {
+                    "\($0); model stage: answered none with p = \(rustDoubleString(decision.p))"
+                } ?? "model stage: answered none with p = \(rustDoubleString(decision.p))"
+            }
         }
         if namesVisibleTarget(args.task), !args.noVision {
             let source = try visionSource(args: args, timings: &timings)

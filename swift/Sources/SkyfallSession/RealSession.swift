@@ -3059,11 +3059,29 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
         _ action: PlannedAction, task: String, frontAppName: String?, forAgent: Bool
     ) -> Bool {
         if forAgent {
-            return SkyfallCore.agentStepNeedsConfirmation(
+            let dialog = focusedFieldProvider == nil ? SkyfallCore.openDialogText() : nil
+            if SkyfallCore.agentStepNeedsConfirmation(
                 action, frontAppName: frontAppName,
                 focused: focusedFieldProvider.map { $0() } ?? SkyfallCore.focusedField(),
-                dialog: focusedFieldProvider == nil ? SkyfallCore.openDialogText() : nil
-            )
+                dialog: dialog
+            ) {
+                return true
+            }
+            // Inspect the actual AX control beneath an agent's `click_point` so
+            // omitting or forging `label` cannot bypass risky-button confirmation.
+            if case .clickPoint(let x, let y, _) = action,
+                focusedFieldProvider == nil,
+                let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            {
+                if SkyfallCore.isRiskyDialog(dialog) { return true }
+                if let hit = AXActions.hitElement(at: CGPoint(x: x, y: y), pid: pid) {
+                    return SkyfallCore.agentStepNeedsConfirmation(
+                        .click(element: hit, x: x, y: y), frontAppName: frontAppName,
+                        focused: nil, dialog: dialog
+                    )
+                }
+            }
+            return false
         }
         switch action {
         case .press(let combo) where combo.keys == "cmd+w":
@@ -3773,7 +3791,10 @@ public final class RealSession: SessionDriver, @unchecked Sendable {
             let point = CGPoint(x: x, y: y)
             clickFeedback?(point)
             if liveAX {
-                guard input.easeMouseTo(point, while: goesOn) else { return .interrupted }
+                if active.agent == nil {
+                    guard input.easeMouseTo(point, while: goesOn) else { return .interrupted }
+                }
+                guard goesOn() else { return .interrupted }
                 if AXActions.press(at: point, pid: pid_t(pid), label: target) {
                     return LivePostResult(ok: true, message: "pressed")
                 }

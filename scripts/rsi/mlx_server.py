@@ -170,21 +170,29 @@ class MlxEngine:
             }
 
     def decide(self, elements: List[Dict[str, str]], task: str, slot: str = "base") -> Dict:
-        # True single-call reuse when `fused_route` just solved this exact click!
+        n_el = min(len(elements), len(ELEMENT_IDS))
+        # True single-call reuse ONLY when `fused_route` saw the exact same
+        # ordered (role, label) element list (both for hits and for `none`).
         if slot == "base" and self.last_fused_click is not None:
             f_task, f_els, f_idx, f_p = self.last_fused_click
             self.last_fused_click = None
-            if f_task == task and len(f_els) <= len(elements):
-                # Map label match if elements order matches prefix
+            same_list = (
+                f_task == task
+                and len(f_els) == n_el
+                and all(
+                    f_els[i]["label"] == elements[i]["label"] and f_els[i]["role"] == elements[i]["role"]
+                    for i in range(n_el)
+                )
+            )
+            if same_list:
                 if f_idx is None:
                     return {"index": None, "p": f_p, "prefill_ms": 0.0, "decide_ms": 0.0, "reused_fused": True}
-                if f_idx < len(f_els) and f_idx < len(elements) and f_els[f_idx]["label"] == elements[f_idx]["label"]:
+                if 0 <= f_idx < n_el:
                     return {"index": f_idx, "p": f_p, "prefill_ms": 0.0, "decide_ms": 0.0, "reused_fused": True}
 
         # Mode B: Skyfall's exact native `decide` prompt (`A..z` + `"none"`),
         # completely free of the 59-way router's `6=decline` prior so NextStep
         # multi-step calls, decideShuffled, and decideShortcuts are crisply calibrated!
-        n_el = min(len(elements), len(ELEMENT_IDS))
         prefix = format_native_decide_prefix(elements[:n_el])
         base_cache, prefill_ms = self._get_or_prefill(slot, prefix)
         valid_idx = list(range(n_el)) + [len(ELEMENT_IDS)]

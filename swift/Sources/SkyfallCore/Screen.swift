@@ -192,6 +192,12 @@ public func captureJPEG(
 /// The front window of `pid` as a JPEG up to `maxWidth` pixels wide, whatever
 /// lies over it. nil without the Screen Recording permission or a window.
 public func windowPicture(pid: pid_t, maxWidth: Double = 1400) async -> Data? {
+    await windowPictureWithFrame(pid: pid, maxWidth: maxWidth)?.data
+}
+
+/// The front window of `pid` as a JPEG along with the exact `SCWindow.frame`
+/// captured, so annotation overlays always match the captured pixels.
+public func windowPictureWithFrame(pid: pid_t, maxWidth: Double = 1400) async -> (data: Data, frame: CGRect)? {
     let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
         as? [[String: Any]] ?? []
     // Front to back.
@@ -210,7 +216,8 @@ public func windowPicture(pid: pid_t, maxWidth: Double = 1400) async -> Data? {
     configuration.width = Int(width)
     configuration.height = Int((width * window.frame.height / window.frame.width).rounded())
     configuration.showsCursor = false
-    guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+    guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration),
+        let data = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.8])
     else { return nil }
-    return NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.8])
+    return (data, window.frame)
 }
