@@ -175,12 +175,23 @@ class MlxEngine:
                     return {"index": f_idx, "p": f_p, "prefill_ms": 0.0, "decide_ms": 0.0, "reused_fused": True}
 
         # Otherwise run exact single-pass scoring on the element list (used by
-        # decideShuffled, decideShortcuts, and NextStep multi-step direct decide!)
+        # decideShuffled, decideShortcuts, and NextStep multi-step direct decide!).
+        # Include the non-click "absent/other" route digits {0=none, 3=scroll,
+        # 4=open, 5=answer, 6=decline, 7=ask} in the softmax so probability mass
+        # the fused model places on "not on this screen" (decline/scroll/open/ask)
+        # is properly aggregated into `none` instead of being masked out and
+        # forcing a hallucinated element click.
         n_el = min(len(elements), len(ELEMENT_IDS))
-        prefix = format_fused_prefix(self.last_app, elements[:n_el])
+        # Avoid leaking a stale app name from a prior prepare_router when the
+        # element list has changed (e.g., after switching apps in multi-step).
+        app_for_decide = self.last_app if (slot == "base" and elements[:n_el] == self.last_elements[:n_el]) else "macOS"
+        prefix = format_fused_prefix(app_for_decide, elements[:n_el])
         base_cache, prefill_ms = self._get_or_prefill(slot, prefix)
-        # Score only the n_el elements + `0` (none)
-        valid_idx = list(range(n_el)) + [len(ELEMENT_IDS)]
+        non_click_digits = [
+            len(ELEMENT_IDS) + offset
+            for offset in (0, 3, 4, 5, 6, 7)  # 0=none, 3=scroll, 4=open, 5=answer, 6=decline, 7=ask
+        ]
+        valid_idx = list(range(n_el)) + non_click_digits
         valid_mx = mx.array(valid_idx, dtype=mx.int32)
 
         t0 = time.perf_counter()
@@ -192,10 +203,14 @@ class MlxEngine:
         decide_ms = (time.perf_counter() - t0) * 1000.0
 
         plist = probs.tolist()
-        best_local = max(range(len(plist)), key=lambda i: plist[i])
-        p = float(plist[best_local])
-        index = None if best_local == n_el else best_local
-        return {"index": index, "p": p, "prefill_ms": prefill_ms, "decide_ms": decide_ms, "reused_fused": False}
+        p_none = float(sum(plist[n_el:]))
+        if n_el == 0:
+            return {"index": None, "p": p_none, "prefill_ms": prefill_ms, "decide_ms": decide_ms, "reused_fused": False}
+        best_el = max(range(n_el), key=lambda i: plist[i])
+        best_el_p = float(plist[best_el])
+        if p_none >= best_el_p:
+            return {"index": None, "p": p_none, "prefill_ms": prefill_ms, "decide_ms": decide_ms, "reused_fused": False}
+        return {"index": best_el, "p": best_el_p, "prefill_ms": prefill_ms, "decide_ms": decide_ms, "reused_fused": False}
 
     def generate_text(self, prompt: str, max_tokens: int) -> Dict:
         # Properly format Gemma 4 turn tags for both plain prompts (like

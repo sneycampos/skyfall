@@ -894,6 +894,13 @@ PAYLOAD_EXAMPLES: List[Tuple[str, str]] = [
     ("Reply saying thanks looks great", "thanks looks great"),
     ("Create a folder named Q4 Reports", "Q4 Reports"),
     ("Type hello world into the document", "hello world"),
+    ("Open Mail and send a message to Alex saying see you at five", "see you at five"),
+    ("Reply to the landlord email and say we can meet Tuesday", "we can meet Tuesday"),
+    ("Open Notes and create a new note saying call the dentist", "call the dentist"),
+    ("Add renew gym membership to my reminders", "renew gym membership"),
+    ("Add a calendar event called Product Sync", "Product Sync"),
+    ("Search for wireless mouse on this page", "wireless mouse"),
+    ("Open Safari and look up sourdough bread recipe", "sourdough bread recipe"),
     ("Open the archive", "none"),
     ("Delete the grocery list note", "none"),
     ("Turn off Bluetooth", "none"),
@@ -963,12 +970,40 @@ def generate_aux_tasks(n_verify: int, n_gen: int, seed: int) -> Tuple[List[Verif
                 w_el = s.elements[rng.choice(wrong_idxs)] if wrong_idxs else s.elements[0]
                 verify_samples.append(VerifySample(s.app_name, s.elements, s.task, w_el["label"], w_el["role"], "no"))
 
+    AUX_OPEN_APP_EXAMPLES: List[Tuple[str, str]] = [
+        ("Maps", "Show me a map"),
+        ("Maps", "Pull up a map of Lisbon"),
+        ("Maps", "Get directions to the airport"),
+        ("System Settings", "Open sound settings"),
+        ("System Settings", "Open System Settings"),
+        ("Mail", "Check my email"),
+        ("Mail", "Open the email about the invoice"),
+        ("Reminders", "Add buy oat milk to my reminders"),
+        ("Reminders", "Show my reminders"),
+        ("Calendar", "Check my schedule for tomorrow"),
+        ("Notes", "Write a quick note about the meeting"),
+        ("Messages", "Text Mom that I am on my way"),
+        ("Music", "Play some jazz music"),
+        ("Weather", "Check the weather forecast"),
+        ("Safari", "Open the GitHub issues page"),
+        ("Calculator", "Open a calculator"),
+    ]
     gen_samples: List[GenerateSample] = []
-    # Mix payload extraction + routePrompt open-app replies
+    # Mix payload extraction + routePrompt open-app replies (explicit + indirect app implications)
     for i in range(n_gen):
-        if i % 3 != 2:
+        if i % 3 == 0:
             req, ans = rng.choice(PAYLOAD_EXAMPLES)
             gen_samples.append(GenerateSample(prompt=format_payload_prompt(req), completion=ans))
+        elif i % 3 == 1:
+            app_name, req = rng.choice(AUX_OPEN_APP_EXAMPLES)
+            prompt = (
+                "<|turn>system\n"
+                "You answer one Skyfall request with one short line.\n"
+                f"Request: {req}\n"
+                "Reply with one name: the name of the app to open. Nothing else.\n"
+                "<turn|>\n<|turn>model\n"
+            )
+            gen_samples.append(GenerateSample(prompt=prompt, completion=app_name))
         else:
             app_name, phrases = rng.choice(OPEN_APP_TEMPLATES)
             req = rng.choice(phrases)

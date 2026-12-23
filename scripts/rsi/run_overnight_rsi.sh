@@ -12,8 +12,13 @@ RESUME_FLAG=()
 [[ "${RESUME:-0}" == "1" ]] && RESUME_FLAG=(--resume)
 TEACHER_FLAG=()
 [[ -n "${TEACHER_DATA:-}" ]] && TEACHER_FLAG=(--teacher-data "$TEACHER_DATA")
+INIT_FLAG=()
+[[ -n "${INIT_ADAPTER:-}" ]] && INIT_FLAG=(--init-adapter "$INIT_ADAPTER")
+EXTRA_EVAL_FLAG=()
+[[ -n "${EXTRA_EVAL:-}" ]] && EXTRA_EVAL_FLAG=(--extra-eval "$EXTRA_EVAL")
+LR_VAL="${LR:-5.5e-5}"
 
-echo "==> Running Skyfall Joint RSI ($RUN_NAME, target=$GENS gens, GPU<=11GB, wired<=8GB, nice 15)"
+echo "==> Running Skyfall Joint RSI ($RUN_NAME, target=$GENS gens, lr=$LR_VAL, GPU<=11GB, wired<=8GB, nice 15)"
 nice -n 15 "$ROOT/.venv-rsi/bin/python" -u "$ROOT/scripts/rsi/rsi_loop.py" \
   --run "$RUN_NAME" \
   --generations "$GENS" \
@@ -24,13 +29,15 @@ nice -n 15 "$ROOT/.venv-rsi/bin/python" -u "$ROOT/scripts/rsi/rsi_loop.py" \
   --epochs 2 \
   --rank 12 \
   --num-layers 8 \
-  --lr 5.5e-5 \
+  --lr "$LR_VAL" \
   --grad-accum 4 \
   --max-gpu-gb 11.0 \
   --max-wired-gb 8.0 \
   --cache-mb 1024 \
   --gpu-yield-ms 25 \
   ${TEACHER_FLAG[@]+"${TEACHER_FLAG[@]}"} \
+  ${INIT_FLAG[@]+"${INIT_FLAG[@]}"} \
+  ${EXTRA_EVAL_FLAG[@]+"${EXTRA_EVAL_FLAG[@]}"} \
   ${RESUME_FLAG[@]+"${RESUME_FLAG[@]}"}
 
 OUT_DIR="$ROOT/rsi-runs/$RUN_NAME/cli-bench"

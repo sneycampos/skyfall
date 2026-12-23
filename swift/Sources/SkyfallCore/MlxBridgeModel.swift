@@ -12,6 +12,10 @@ public final class MlxBridgeModel: Model, @unchecked Sendable {
 
     private let baseURL: URL
     private let session: URLSession
+    private let visionModelURL: URL?
+    private let visionLitertLib: URL?
+    private let visionDispatchDir: URL?
+    private var visionBackend: FfiModel?
     private let callLock = NSLock()
     private var _callCount = 0
 
@@ -19,7 +23,12 @@ public final class MlxBridgeModel: Model, @unchecked Sendable {
     public func resetRecordedCallCount() { callLock.withLock { _callCount = 0 } }
     private func bumpCall() { callLock.withLock { _callCount += 1 } }
 
-    public init(urlString: String) throws {
+    public init(
+        urlString: String,
+        visionModelURL: URL? = nil,
+        litertLib: URL? = nil,
+        dispatchDir: URL? = nil
+    ) throws {
         guard let url = URL(string: urlString),
               let host = url.host?.lowercased(),
               host == "127.0.0.1" || host == "localhost" || host == "::1"
@@ -27,10 +36,35 @@ public final class MlxBridgeModel: Model, @unchecked Sendable {
             throw SkyfallError("SKYFALL_MLX_URL must be a local loopback address (127.0.0.1/localhost)")
         }
         self.baseURL = url
+        self.visionModelURL = visionModelURL
+        self.visionLitertLib = litertLib
+        self.visionDispatchDir = dispatchDir
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 60
         cfg.timeoutIntervalForResource = 60
         self.session = URLSession(configuration: cfg)
+    }
+
+    private func lazyVisionBackend() throws -> FfiModel {
+        try callLock.withLock {
+            if let existing = visionBackend { return existing }
+            guard let modelURL = visionModelURL else {
+                throw SkyfallError("MLX text bridge has no local vision fallback configured")
+            }
+            let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            let defaultLibDir = cwd.appendingPathComponent("build/runtime/lib")
+            let defaultLib = defaultLibDir.appendingPathComponent("liblitert-lm.dylib")
+            let resolvedLib = visionLitertLib ?? (FileManager.default.fileExists(atPath: defaultLib.path) ? defaultLib : nil)
+            let resolvedDispatch = visionDispatchDir ?? (FileManager.default.fileExists(atPath: defaultLibDir.appendingPathComponent("libLiteRtDispatch_AppleCoreAI.dylib").path) ? defaultLibDir : nil)
+            let backend = try FfiModel(
+                model: modelURL,
+                libOverride: resolvedLib,
+                dispatchOverride: resolvedDispatch
+            )
+            _ = try backend.ensureReady()
+            visionBackend = backend
+            return backend
+        }
     }
 
     private func post(_ path: String, payload: [String: Any]) throws -> [String: Any] {
@@ -185,15 +219,47 @@ public final class MlxBridgeModel: Model, @unchecked Sendable {
     }
 
     public func ground(image: URL, target: String) throws -> GroundPoint {
-        throw SkyfallError("MLX text bridge does not serve VLM vision grounding")
+        bumpCall()
+        return try lazyVisionBackend().ground(image: image, target: target)
     }
 
     public func answer(image: URL, question: String) throws -> AnswerResult {
-        throw SkyfallError("MLX text bridge does not serve VLM vision answers")
+        try answer(image: image, question: question, progress: nil)
     }
 
     public func answer(image: URL, question: String, progress: ReplyProgress?) throws -> AnswerResult {
-        throw SkyfallError("MLX text bridge does not serve VLM vision answers")
+        // Fast OCR + MLX GPU path for text-bearing images (invoices, dialogs,
+        // documents) — ~300 ms and 0 extra RAM vs ~6.6 s loading the VLM runtime.
+        // Falls back cleanly to the ANE VLM backend when OCR text is insufficient
+        // or the question asks about non-text visual content.
+        let started = DispatchTime.now()
+        let ocrLines = readScreenText(image, limitMs: 400)
+        let ocrText = ocrLines.map(\.text).joined(separator: "\n")
+        if ocrText.count >= 20 {
+            let prompt = """
+                <|turn>system
+                Answer the question concisely in 1 short sentence using only the OCR text from the screen image.
+                If the OCR text does not contain the answer (for example, it asks about a photo, color, or image without text), reply with exactly: NEED_VISION
+                Screen OCR text:
+                \(ocrText)
+                Question: \(question)
+                <turn|>
+                """
+            bumpCall()
+            if let obj = try? post("generate", payload: ["prompt": prompt, "max_tokens": 64]),
+               let text = obj["text"] as? String
+            {
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty, !trimmed.uppercased().contains("NEED_VISION") {
+                    progress?(trimmed)
+                    let totalMs = elapsedMsPublic(started)
+                    let firstMs = obj["first_token_ms"] as? Double ?? totalMs
+                    return AnswerResult(text: trimmed, firstTokenMs: min(firstMs, totalMs), totalMs: totalMs)
+                }
+            }
+        }
+        bumpCall()
+        return try lazyVisionBackend().answer(image: image, question: question, progress: progress)
     }
 
     public func verify(label: String, role: String, task: String) throws -> VerifyResult {

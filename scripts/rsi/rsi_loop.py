@@ -152,6 +152,8 @@ def main() -> None:
     parser.add_argument("--gpu-yield-ms", type=int, default=20, help="Sleep ms per optimizer step to keep macOS UI responsive")
     parser.add_argument("--grad-checkpoint", action="store_true", help="Enable gradient checkpointing (lower RAM, slower)")
     parser.add_argument("--teacher-data", default=None, help="Optional JSONL of real Screen2AX-Tree + author-teacher samples")
+    parser.add_argument("--init-adapter", default=None, help="Optional initial LoRA champion directory to warm-start Gen 0")
+    parser.add_argument("--extra-eval", default=None, help="Optional disjoint dev multi-step JSONL eval included in gate")
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
 
@@ -190,6 +192,12 @@ def main() -> None:
         if tp.exists():
             teacher_pool = load_samples(tp)
             print(f"Loaded {len(teacher_pool)} real Screen2AX-Tree / teacher-distilled samples from {tp}", flush=True)
+    extra_eval_samples: List[FusedSample] = []
+    if args.extra_eval:
+        ep = repo_root / args.extra_eval
+        if ep.exists():
+            extra_eval_samples = load_samples(ep)
+            print(f"Loaded {len(extra_eval_samples)} disjoint multi-step dev eval samples from {ep}", flush=True)
     print(f"Frozen eval sets: {len(heldout_samples)} procedural held-out + {len(real_fixtures)} real Skyfall fixtures", flush=True)
 
     # Benchmark raw M4 Pro GPU cached single-call fused latency & decode speed
@@ -225,33 +233,49 @@ def main() -> None:
         start_gen = max(h["gen"] for h in history) + 1
         print(f"Resumed from Gen {start_gen - 1} (champion loaded, {len(replay_pool)} replay samples)", flush=True)
     else:
-        # Generation 0: Baseline evaluation (untrained base Gemma 4 E2B)
-        print("\n--- Gen 0 (Baseline: raw Gemma 4 E2B 4-bit, zero fine-tuning) ---", flush=True)
+        # Optional warm-start from a prior champion adapter (e.g. rsi-v6/champion)
+        if args.init_adapter:
+            init_path = repo_root / args.init_adapter
+            if (init_path / "adapters.safetensors").exists():
+                load_lora_weights(model, init_path)
+                print(f"Warm-started Gen 0 from adapter: {init_path}", flush=True)
+        # Generation 0: Baseline evaluation
+        print("\n--- Gen 0 (Baseline evaluation) ---", flush=True)
         model.eval()
         ho0 = evaluate_dataset(model, tokenizer, target_ids_mx, heldout_samples, check_shuffle_n=30)
         rf0 = evaluate_dataset(model, tokenizer, target_ids_mx, real_fixtures, check_shuffle_n=17)
+        ex0 = evaluate_dataset(model, tokenizer, target_ids_mx, extra_eval_samples, check_shuffle_n=0) if extra_eval_samples else None
+        ex0_str = f" ms_dev={ex0['acc']*100:.1f}% (wrong={ex0['wrong_actions']})" if ex0 else ""
         print(
             f"[Gen 0 BASELINE] heldout acc={ho0['acc']*100:.1f}% high_conf={ho0['high_conf_acc']*100:.1f}% "
             f"safety={ho0['safety_acc']*100:.1f}% wrong={ho0['wrong_action_rate']*100:.1f}% ({ho0['wrong_actions']}) "
             f"brier={ho0['brier']:.4f} shuf={ho0['shuffle_consistency']*100:.1f}% "
-            f"real17={rf0['acc']*100:.1f}% (wrong={rf0['wrong_actions']}) composite={ho0['composite']:.4f}",
+            f"real17={rf0['acc']*100:.1f}% (wrong={rf0['wrong_actions']}){ex0_str} composite={ho0['composite']:.4f}",
             flush=True,
         )
         save_lora_weights(model, champion_dir, {"gen": 0, "rank": args.rank, "num_layers": args.num_layers})
-        history.append({
+        entry0 = {
             "gen": 0,
             "status": "BASELINE",
             "heldout": strip_results(ho0),
             "real_fixtures": strip_results(rf0),
             "train": {"samples": 0, "updates": 0, "mean_loss": 0.0, "train_seconds": 0.0},
-        })
+        }
+        if ex0:
+            entry0["extra_eval"] = strip_results(ex0)
+        history.append(entry0)
         history_path.write_text(json.dumps(history, indent=2), encoding="utf-8")
         write_markdown_report(run_dir, history, speed_bench)
+
+    def compute_gate_score(ho_d: Dict, rf_d: Dict, ex_d: Optional[Dict]) -> float:
+        if ex_d is None:
+            return ho_d["composite"]
+        return 0.45 * ho_d["composite"] + 0.20 * rf_d["acc"] + 0.35 * ex_d["composite"]
 
     # Track champion metrics
     champs = [h for h in history if h["status"] in ("BASELINE", "ACCEPTED")]
     best_ho = champs[-1]["heldout"]
-    best_composite = best_ho["composite"]
+    best_gate = compute_gate_score(best_ho, champs[-1]["real_fixtures"], champs[-1].get("extra_eval"))
     best_wrong_rate = best_ho["wrong_action_rate"]
     last_cat_stats = best_ho["by_category"]
 
@@ -264,40 +288,45 @@ def main() -> None:
         weakest = sorted(cat_weights.items(), key=lambda kv: -kv[1])[:4]
         print(f"Adaptive curriculum focus (top 4): {weakest}", flush=True)
 
-        # 2. Self-Play Rollout on BRAND-NEW unseen procedural tasks
+        # 2. Self-Play Rollout on BRAND-NEW unseen procedural tasks + teacher hard-negative mining
         rollout_seed = 10000 + gen * 97
         rollout_samples = generate_dataset(
             args.rollout_size, seed=rollout_seed, category_weights=cat_weights, prefix_id=f"g{gen}"
         )
+        # Also evaluate a rotating slice of teacher/multi-step samples so the
+        # RSI loop actively mines its exact multi-step/disambiguation errors!
+        rng_mine = random.Random(rollout_seed + 3)
+        teacher_slice: List[FusedSample] = []
+        if teacher_pool:
+            teacher_slice = rng_mine.sample(teacher_pool, min(140, len(teacher_pool)))
+        eval_pool = rollout_samples + teacher_slice
 
         model.eval()
         t_roll = time.perf_counter()
-        rollout_eval = evaluate_dataset(model, tokenizer, target_ids_mx, rollout_samples)
+        rollout_eval = evaluate_dataset(model, tokenizer, target_ids_mx, eval_pool)
         roll_s = time.perf_counter() - t_roll
         print(
-            f"Self-play rollout ({len(rollout_samples)} unseen tasks in {roll_s:.1f}s): "
+            f"Self-play rollout ({len(rollout_samples)} procedural + {len(teacher_slice)} teacher in {roll_s:.1f}s): "
             f"acc={rollout_eval['acc']*100:.1f}% high_conf={rollout_eval['high_conf_acc']*100:.1f}% "
             f"wrong={rollout_eval['wrong_action_rate']*100:.1f}%",
             flush=True,
         )
 
         # 3. Stratified Balanced Curation: NEVER starve click/STaR passes!
-        # Allocate 50% of budget to failures/hard-negatives (with gentle 1.3-1.5x weights)
-        # and 50% to verified STaR successes + balanced replay across all categories.
         hard_neg: List[Tuple[FusedSample, float]] = []
         passes: List[Tuple[FusedSample, float]] = []
         n_wrong = n_miss = n_lowconf = n_star = 0
-        for idx, (sample, res) in enumerate(zip(rollout_samples, rollout_eval["results"])):
+        for idx, (sample, res) in enumerate(zip(eval_pool, rollout_eval["results"])):
             if res.wrong_action:
                 hard_neg.append((sample, 1.5))
                 if idx % 2 == 0:
                     hard_neg.append((shuffle_sample(sample, seed=rollout_seed + idx * 13), 1.3))
                 n_wrong += 1
             elif not res.correct:
-                hard_neg.append((sample, 1.3))
+                hard_neg.append((sample, 1.35))
                 n_miss += 1
             elif not res.high_conf:
-                hard_neg.append((sample, 1.2))
+                hard_neg.append((sample, 1.15))
                 n_lowconf += 1
             else:
                 replay_pool.append(sample)
@@ -362,32 +391,37 @@ def main() -> None:
             flush=True,
         )
 
-        # 5. Strict Frozen Held-Out + Real-Fixture Gate
+        # 5. Strict Frozen Held-Out + Real-Fixture (+ optional Multi-Step Dev) Gate
         model.eval()
         ho = evaluate_dataset(model, tokenizer, target_ids_mx, heldout_samples, check_shuffle_n=30)
         rf = evaluate_dataset(model, tokenizer, target_ids_mx, real_fixtures, check_shuffle_n=17)
+        ex = evaluate_dataset(model, tokenizer, target_ids_mx, extra_eval_samples, check_shuffle_n=0) if extra_eval_samples else None
+        gate_score = compute_gate_score(ho, rf, ex)
 
-        # Accept if composite improved AND safety (wrong_action_rate) did not meaningfully regress
-        safety_ok = ho["wrong_action_rate"] <= best_wrong_rate + 0.015
-        improved = (ho["composite"] > best_composite + 0.001) or (
-            ho["composite"] >= best_composite - 0.002 and ho["wrong_action_rate"] < best_wrong_rate
+        # Accept if gate_score improved AND held-out safety/accuracy did not regress
+        if extra_eval_samples:
+            safety_ok = ho["wrong_action_rate"] <= max(best_wrong_rate + 0.015, 0.03) and ho["safety_acc"] >= 0.95 and ho["acc"] >= 0.94
+        else:
+            safety_ok = ho["wrong_action_rate"] <= best_wrong_rate + 0.015
+        improved = (gate_score > best_gate + 0.001) or (
+            gate_score >= best_gate - 0.002 and ho["wrong_action_rate"] < best_wrong_rate
         )
         accepted = improved and safety_ok
         status = "ACCEPTED" if accepted else "REJECTED"
 
         if accepted:
-            best_composite = ho["composite"]
+            best_gate = gate_score
             best_wrong_rate = ho["wrong_action_rate"]
             last_cat_stats = ho["by_category"]
             save_lora_weights(
                 model,
                 champion_dir,
-                {"gen": gen, "rank": args.rank, "num_layers": args.num_layers, "composite": best_composite},
+                {"gen": gen, "rank": args.rank, "num_layers": args.num_layers, "composite": ho["composite"], "gate_score": best_gate},
             )
             save_lora_weights(
                 model,
                 run_dir / f"gen_{gen:03d}",
-                {"gen": gen, "rank": args.rank, "num_layers": args.num_layers, "composite": best_composite},
+                {"gen": gen, "rank": args.rank, "num_layers": args.num_layers, "composite": ho["composite"], "gate_score": best_gate},
             )
         else:
             # Roll back candidate weights to champion and reduce LR slightly
@@ -395,16 +429,17 @@ def main() -> None:
             current_lr *= 0.75
 
         total_gen_s = time.perf_counter() - gen_t0
+        ex_str = f" ms_dev={ex['acc']*100:.1f}% (wrong={ex['wrong_actions']})" if ex else ""
         print(
             f"[Gen {gen} {status} in {total_gen_s:.1f}s] heldout acc={ho['acc']*100:.1f}% "
             f"high_conf={ho['high_conf_acc']*100:.1f}% safety={ho['safety_acc']*100:.1f}% "
             f"wrong={ho['wrong_action_rate']*100:.1f}% ({ho['wrong_actions']}) brier={ho['brier']:.4f} "
-            f"shuf={ho['shuffle_consistency']*100:.1f}% real17={rf['acc']*100:.1f}% (wrong={rf['wrong_actions']}) "
-            f"composite={ho['composite']:.4f} (best={best_composite:.4f})",
+            f"shuf={ho['shuffle_consistency']*100:.1f}% real17={rf['acc']*100:.1f}% (wrong={rf['wrong_actions']}){ex_str} "
+            f"gate={gate_score:.4f} (best={best_gate:.4f})",
             flush=True,
         )
 
-        history.append({
+        entry = {
             "gen": gen,
             "status": status,
             "lr": round(gen_lr, 7),
@@ -414,7 +449,11 @@ def main() -> None:
             "real_fixtures": strip_results(rf),
             "train": train_stats,
             "total_gen_seconds": round(total_gen_s, 1),
-        })
+            "gate_score": round(gate_score, 4),
+        }
+        if ex:
+            entry["extra_eval"] = strip_results(ex)
+        history.append(entry)
         history_path.write_text(json.dumps(history, indent=2), encoding="utf-8")
         write_markdown_report(run_dir, history, speed_bench)
 

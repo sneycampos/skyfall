@@ -445,7 +445,12 @@ public func spawnModel(model: URL, litertLib: URL?, dispatchDir: URL?) throws ->
     if let mlxURL = ProcessInfo.processInfo.environment["SKYFALL_MLX_URL"]?.trimmingCharacters(in: .whitespacesAndNewlines),
        !mlxURL.isEmpty
     {
-        return try MlxBridgeModel(urlString: mlxURL)
+        return try MlxBridgeModel(
+            urlString: mlxURL,
+            visionModelURL: model,
+            litertLib: litertLib,
+            dispatchDir: dispatchDir
+        )
     }
     return try FfiModel(model: model, libOverride: litertLib, dispatchOverride: dispatchDir)
 }
