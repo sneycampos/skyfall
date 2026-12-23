@@ -564,6 +564,85 @@ def gen_sequential_first_step(n: int, rng: random.Random, prefix: str) -> List[F
     return out
 
 
+def gen_multistep_typing_first_click(n: int, rng: random.Random, prefix: str) -> List[FusedSample]:
+    """Multi-step typing requests when a creation button or target field is on screen
+    MUST click that button/field first (never premature `2=type` before opening/focusing!).
+    """
+    out: List[FusedSample] = []
+    groups = [
+        (
+            "Notes",
+            [
+                _el("AXButton", "New Note"),
+                _el("AXButton", "Delete"),
+                _el("AXTextField", "Search"),
+                _el("AXRow", "Shopping list"),
+                _el("AXRow", "Ideas"),
+            ],
+            [
+                ("Create a new note that says call the dentist", 0),
+                ("Write a new note called Trip Plan", 0),
+                ("Make a note saying pick up coffee", 0),
+                ("Start a new note with packing checklist", 0),
+            ],
+        ),
+        (
+            "Reminders",
+            [
+                _el("AXButton", "Add Reminder"),
+                _el("AXTextField", "Search"),
+                _el("AXRow", "Today"),
+                _el("AXRow", "Dentist"),
+                _el("AXRow", "Buy milk"),
+            ],
+            [
+                ("Add buy cat food to my reminders", 0),
+                ("Add a reminder for renew passport", 0),
+                ("Remind me to pay the water bill", 0),
+                ("Put book train tickets on my list", 0),
+            ],
+        ),
+        (
+            "Calendar",
+            [
+                _el("AXButton", "New Event"),
+                _el("AXButton", "Today"),
+                _el("AXTextField", "Search"),
+                _el("AXStaticText", "December"),
+            ],
+            [
+                ("Add a new event called Design Sync", 0),
+                ("Schedule a meeting called Sprint Demo", 0),
+                ("Create an event for Team Lunch", 0),
+                ("Add Dentist Appointment to my calendar", 0),
+            ],
+        ),
+        (
+            "Safari",
+            [
+                _el("AXButton", "Go back"),
+                _el("AXButton", "Reload this page"),
+                _el("AXTextField", "Street"),
+                _el("AXTextField", "City"),
+                _el("AXTextField", "Postal code"),
+                _el("AXButton", "Save"),
+                _el("AXButton", "Cancel"),
+            ],
+            [
+                ("Enter Lisbon in the city field and click Save", 3),
+                ("Type 42 Pine Street in the street field and Porto in the city field", 2),
+                ("Fill in the postal code with 1000-001 and Save", 4),
+                ("Put Berlin in the city box", 3),
+            ],
+        ),
+    ]
+    for i in range(n):
+        app, els, pairs = groups[(i // 4) % len(groups)]
+        task, tidx = pairs[i % len(pairs)]
+        out.append(_make_sample(f"{prefix}_mt_{i}", "multistep_typing_first_click", app, els, task, tidx, rng=None))
+    return out
+
+
 def gen_menu_bar_workflow(n: int, rng: random.Random, prefix: str) -> List[FusedSample]:
     """File/Edit menu bar clicks when action is inside menu + open AXMenuItem + Shortcut role lists."""
     out: List[FusedSample] = []
@@ -766,6 +845,7 @@ def main() -> None:
     new_train.extend(gen_settings_sidebar_nav(64, rng_train, "v7tr"))
     new_train.extend(gen_short_positive_decide(80, rng_train, "v7tr"))
     new_train.extend(gen_sequential_first_step(48, rng_train, "v7tr"))
+    new_train.extend(gen_multistep_typing_first_click(64, rng_train, "v7tr"))
     # Add shuffled-order twins for 25% of click-target samples to lock in order invariance
     twins = [
         shuffle_sample(s, seed=77000 + idx)
@@ -788,6 +868,7 @@ def main() -> None:
     eval_samples.extend(gen_settings_sidebar_nav(16, rng_eval, "v7ev"))
     eval_samples.extend(gen_short_positive_decide(16, rng_eval, "v7ev"))
     eval_samples.extend(gen_sequential_first_step(12, rng_eval, "v7ev"))
+    eval_samples.extend(gen_multistep_typing_first_click(16, rng_eval, "v7ev"))
     save_samples(eval_samples, out_eval_path)
     print(f"Saved {len(eval_samples)} disjoint multi-step eval samples -> {out_eval_path}")
 

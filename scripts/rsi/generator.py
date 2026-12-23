@@ -1136,12 +1136,31 @@ def generate_aux_tasks(n_verify: int, n_gen: int, seed: int) -> Tuple[List[Verif
         ("Calculator", "Open a calculator"),
     ]
     gen_samples: List[GenerateSample] = []
-    # 70% fresh combinatorial payload extraction + 30% routePrompt open-app replies
-    n_payload = max(1, int(n_gen * 0.7))
-    payload_pairs = generate_procedural_payload_pairs(n_payload, seed=seed + 101)
-    for req, ans in payload_pairs:
+    # Mix: 50% procedural payloadPrompt, 20% routePrompt(.type), 15% routePrompt(.open), 15% routePrompt(.press/.scroll)
+    n_payload = max(1, int(n_gen * 0.50))
+    n_type_rp = max(1, int(n_gen * 0.20))
+    n_open_rp = max(1, int(n_gen * 0.15))
+    n_other_rp = max(0, n_gen - n_payload - n_type_rp - n_open_rp)
+
+    payload_pairs = generate_procedural_payload_pairs(n_payload + n_type_rp, seed=seed + 101)
+    for req, ans in payload_pairs[:n_payload]:
         gen_samples.append(GenerateSample(prompt=format_payload_prompt(req), completion=ans))
-    for i in range(max(0, n_gen - n_payload)):
+
+    # Exact `Router.swift:routePrompt(.type)` format: "type <text>"
+    type_positives = [(r, a) for r, a in payload_pairs[n_payload:] if a != "none"]
+    for i in range(n_type_rp):
+        req, ans = type_positives[i % len(type_positives)] if type_positives else ("Type hello world", "hello world")
+        prompt = (
+            "<|turn>system\n"
+            "You answer one Skyfall request with one short line.\n"
+            f"Request: {req}\n"
+            "Reply with one line: type <text>, the exact text to type. Nothing else.\n"
+            "<turn|>\n<|turn>model\n"
+        )
+        gen_samples.append(GenerateSample(prompt=prompt, completion=f"type {ans}"))
+
+    # Exact `Router.swift:routePrompt(.open)` format: "<AppName>"
+    for i in range(n_open_rp):
         if i % 2 == 0:
             app_name, req = rng.choice(AUX_OPEN_APP_EXAMPLES)
         else:
@@ -1155,6 +1174,40 @@ def generate_aux_tasks(n_verify: int, n_gen: int, seed: int) -> Tuple[List[Verif
             "<turn|>\n<|turn>model\n"
         )
         gen_samples.append(GenerateSample(prompt=prompt, completion=app_name))
+
+    # Exact `Router.swift:routePrompt(.press)` and `(.scroll)` formats
+    PRESS_RP = [
+        ("Open a new tab", "press cmd+t"),
+        ("Close this window", "press cmd+w"),
+        ("Find on this page", "press cmd+f"),
+        ("Reload the page", "press cmd+r"),
+        ("Undo that change", "press cmd+z"),
+        ("Save this document", "press cmd+s"),
+        ("Go back", "press cmd+["),
+        ("Press return", "press return"),
+        ("Press escape", "press escape"),
+    ]
+    SCROLL_RP = [
+        ("Scroll down", "scroll down"),
+        ("Scroll down to see more", "scroll down"),
+        ("Scroll up to the top", "scroll up"),
+        ("Scroll up", "scroll up"),
+    ]
+    for i in range(n_other_rp):
+        if i % 3 != 2:
+            req, comp = rng.choice(PRESS_RP)
+            instr = "Reply with one line: press <keys>, where <keys> is a shortcut like cmd+t or a single key like 7. Nothing else.\n"
+        else:
+            req, comp = rng.choice(SCROLL_RP)
+            instr = "Reply with one line: scroll up or scroll down. Nothing else.\n"
+        prompt = (
+            "<|turn>system\n"
+            "You answer one Skyfall request with one short line.\n"
+            f"Request: {req}\n"
+            f"{instr}"
+            "<turn|>\n<|turn>model\n"
+        )
+        gen_samples.append(GenerateSample(prompt=prompt, completion=comp))
 
     return verify_samples, gen_samples
 

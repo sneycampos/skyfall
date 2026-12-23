@@ -1,11 +1,12 @@
-# Skyfall RSI (MLX QLoRA) — Resultados Finais `rsi-v10` / `rsi-v11` Dual-Mode + Payload vs Modelo Oficial do Autor
+# Skyfall RSI (MLX QLoRA) — Resultados Finais `rsi-v12` Dual-Mode + Uso Local no Mac vs Modelo Oficial do Autor
 
 > **Branch:** `exp/rsi-mlx` (sincronizada em cima de `origin/main` `v0.3.0` + PR #27 merged + PRs #28, #29, #34)  
 > **Hardware:** Apple M4 Pro · 16-core GPU · 24 GB RAM unificada · macOS 27.2.1 · Swift 6.4.4  
-> **Arquitetura Campeã (`rsi-v10` → `rsi-v11` Dual-Mode · Fuse-then-Expand):**
-> - **Stage 1 (`rsi-v1..v9`):** Gemma 4 E2B 4-bit + QLoRA (`rank=12, layers=8`) → fundido em `rsi-runs/rsi-v9/fused-model` (`98,8%` held-out · `17/17` real fixtures).
-> - **Stage 2 (`rsi-v10` Dual-Mode):** base = `rsi-v9/fused-model` + LoRA expandido (`rank=16, layers=10`) → fundido em `rsi-runs/rsi-v10/fused-model` (`100%` held-out · `17/17` real17 · `48/52` tasks · `dev 21/21`).
-> - **Stage 3 (`rsi-v11` Dual-Mode + Procedural Payload):** base = `rsi-v10/fused-model` + LoRA (`rank=12, layers=8`) + gerador combinatorial de `goalPayload` (`14` padrões, gate de 40 casos disjuntos) → fundido em **`rsi-runs/rsi-v11/fused-model`** (`100%` held-out · `98,1%` high-conf · `0,0036` Brier · `87,1%` Modo B · **`97,5%` payload (`39/40`)** · **`bench tasks` p50 `376 ms` / p95 `741 ms` / total `19,0 s`!**).
+> **Arquitetura Campeã (`rsi-v10` → `rsi-v11` → `rsi-v12` Dual-Mode · Fuse-then-Expand):**
+> - **Stage 1 (`rsi-v1..v9`):** Gemma 4 E2B 4-bit + QLoRA (`rank=12, layers=8`) → fundido em `rsi-runs/rsi-v9/fused-model`.
+> - **Stage 2 (`rsi-v10` Dual-Mode):** base = `rsi-v9/fused-model` + LoRA expandido (`rank=16, layers=10`) → `48/52` tasks (`dev 21/21`, `confirmation 2/2`).
+> - **Stage 3 (`rsi-v11` Payload):** + gerador combinatorial de `goalPayload` → `p50 376 ms` / `p95 741 ms` / total `19,0 s`.
+> - **Stage 4 (`rsi-v12` Surgical Final):** + `routePrompt(.type/.press/.scroll)` + guarda de 1.º clique em digitação multi-step → **`gate = 0,8985` (recorde!) · `heldout 10/10 (100%!)` em `bench tasks` · `typing 18/20` · `multi-step 34/36` · `nat_dev 90,4%` · `pay 100% (40/40)` · `real17 100% (17/17)` · `safety 100%` · `heldout 99,4%` (`0,0033` Brier)** → fundido em **`rsi-runs/rsi-v12/fused-model`**!
 
 ---
 
@@ -38,20 +39,22 @@
 | `eval_cascade.sh` (17 tarefas) | 10/12 · 0 wrong | 10/12 · 0 wrong | **`10/12 · 0 wrong · ask: 0 · confirm ok`** | **100% paridade!** |
 | `bench tasks` (52 multi-step) | 51/52 · total `29.643 ms` · p50 `582 ms` · p95 `1.145 ms` | 51/52 · total `22.574 ms` · p50 `438 ms` · p95 `962 ms` | **`48/52` (`0 wrong_action`!)** · **`dev 21/21` (bate o autor `20/21`!)** · **`p50 376 ms` · `p95 741 ms`** *(total sem load ANE frio: **`18.981 ms`** em `rsi-v11`!)* | **-35,4% p50 · -35,3% p95 · -36% total; bate o autor em `dev` e `confirmation`!** |
 
-### Categorias em `bench tasks` (`rsi-v10` Dual-Mode — **8 categorias a `100%`!**)
-- **A `100%`:** `confirmation` **`2/2`** *(bate o autor `1/2`, resolvendo `finder-trash`!)*, `explore` **`2/2`**, `same-name` **`7/7`**, `screen-text` **`1/1`**, `two-apps` **`6/6`**, `refusal` **`4/4`**, `scroll` **`6/6`**, `two-fields` **`4/4`**
-- **Splits:** **`dev 21/21 (100,0%)`**, **`heldout 9/10 (90,0%)`**, **`fresh 8/9 (88,9%)`**, **`test 10/12 (83,3%)`**
-- **Outras:** `state 9/10`, `multi-step 33/36 (91,7%)`, `menu-or-shortcut 3/4`, `typing 17/20`.
+### Categorias em `bench tasks` (`rsi-v10` / `rsi-v12` Dual-Mode)
+- **`rsi-v12` (`48/52`, `0 wrong_action`, `p50 412 ms`):** **`heldout 10/10 (100,0%!)`**, **`multi-step 34/36 (94,4%)`**, **`typing 18/20 (90,0%)`**, **`confirmation 2/2 (bate o autor `1/2`!)`**, `explore 2/2`, `screen-text 1/1`, `two-apps 6/6`, `refusal 4/4`, `scroll 6/6`, `two-fields 4/4`, `state 9/10`, `dev 20/21`, `test 10/12`, `fresh 8/9`.
+- **`rsi-v10` / `rsi-v11` (`48/52`, `0 wrong_action`, `p50 376 ms` / `p95 741 ms`):** **`dev 21/21 (100% — bate o autor `20/21`!)`**, `same-name 7/7`, `confirmation 2/2`, `explore 2/2`, `screen-text 1/1`, `two-apps 6/6`, `refusal 4/4`, `scroll 6/6`, `two-fields 4/4`.
 
 ---
 
-## 3. Como Servir o Modelo Campeão Standalone (`rsi-v11`)
+## 3. Como Usar no Mac (1 Comando · 100% Local em `127.0.0.1`)
 
 ```sh
-# Servir o modelo standalone fundido Dual-Mode + Payload (zero overhead LoRA):
-.venv-rsi/bin/python scripts/rsi/mlx_server.py \
-  --model rsi-runs/rsi-v11/fused-model --port 8765
+# 1. Abrir a app GUI completa do Skyfall já ligada ao modelo fundido `rsi-v12`:
+bash scripts/run_skyfall_mlx.sh --app
 
-# Correr na CLI do Skyfall (100% local loopback):
-SKYFALL_MLX_URL=http://127.0.0.1:8765 swift/.build/release/skyfall bench tasks
+# 2. Ou correr qualquer comando da CLI diretamente:
+bash scripts/run_skyfall_mlx.sh act "Open Safari"
+
+# 3. Ver estado ou parar o servidor MLX local em background:
+bash scripts/run_skyfall_mlx.sh --status
+bash scripts/run_skyfall_mlx.sh --stop
 ```
