@@ -1,5 +1,9 @@
 /build/
 /.venv-litert/
+/.venv-rsi/
+/rsi-runs/
+__pycache__/
+*.pyc
 /models/
 /litert-config.json
 /.build/

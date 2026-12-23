@@ -442,7 +442,12 @@ public let DEFAULT_LITERT_MODEL = "models/\(LITERT_MODEL_FILENAME)"
 /// Spawn the in-process FFI backend. `litertLib`/`dispatchDir` override the
 /// dylib and dispatch library locations.
 public func spawnModel(model: URL, litertLib: URL?, dispatchDir: URL?) throws -> any Model {
-    try FfiModel(model: model, libOverride: litertLib, dispatchOverride: dispatchDir)
+    if let mlxURL = ProcessInfo.processInfo.environment["SKYFALL_MLX_URL"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+       !mlxURL.isEmpty
+    {
+        return try MlxBridgeModel(urlString: mlxURL)
+    }
+    return try FfiModel(model: model, libOverride: litertLib, dispatchOverride: dispatchDir)
 }
 
 // ---------------------------------------------------------------------------
