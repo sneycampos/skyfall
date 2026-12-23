@@ -383,4 +383,22 @@ struct RouterPromptTests {
         #expect(routePrompt(.open, task: "open mail", summary: "").contains("Reply with one name"))
         #expect(routerSummary([element("1", role: "AXButton", label: "Search")]).contains("AXButton \"Search\""))
     }
+
+    @Test func answerSummaryPrioritizesContentAndKeepsRepeatedLabels() {
+        let elements = [
+            element("0", role: "AXMenuBarItem", label: "File"),
+            element("1", role: "AXCell", label: "Alice"),
+            element("2", role: "AXStaticText", label: "Paid"),
+            element("3", role: "AXCell", label: "Dana"),
+            element("4", role: "AXStaticText", label: "Unpaid"),
+            element("5", role: "AXCell", label: "Finn"),
+            element("6", role: "AXStaticText", label: "Paid"),
+        ]
+        let summary = answerSummary(elements)
+        let paidCount = summary.components(separatedBy: "AXStaticText \"Paid\"").count - 1
+        #expect(paidCount == 2)
+        let alicePos = summary.range(of: "Alice")!.lowerBound
+        let menuPos = summary.range(of: "AXMenuBarItem \"File\"")!.lowerBound
+        #expect(alicePos < menuPos)
+    }
 }

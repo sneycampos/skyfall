@@ -1234,8 +1234,27 @@ public func shortcutCandidates(keymap: Keymap, frontApp: FrontAppInfo?) -> [Shor
 /// The tree-text answer route accepts tree text below this many characters of
 /// labels, and the route fails rather than falling back to a live capture.
 public let TREE_ANSWER_MIN_CHARS = 120
-/// Answer conversations cap here: about 60 words of plain text.
-public let TREE_ANSWER_MAX_OUTPUT_TOKENS = 96
+/// Answer conversations cap here: 1–2 short sentences of plain text.
+public let TREE_ANSWER_MAX_OUTPUT_TOKENS = 64
+
+private let menuBoilerplateRoles: Set<String> = ["AXMenuBarItem", "AXMenuItem", "AXMenu"]
+
+/// Screen summary for `treeTextAnswer`: places window content ahead of
+/// menu-bar boilerplate while preserving repeated labels (such as table status
+/// cells) in order.
+func answerSummary(_ elements: [Element], maxItems: Int = 120, maxChars: Int = 2200) -> String {
+    var content: [Element] = []
+    var menus: [Element] = []
+    content.reserveCapacity(elements.count)
+    for element in elements {
+        if menuBoilerplateRoles.contains(element.role) {
+            menus.append(element)
+        } else {
+            content.append(element)
+        }
+    }
+    return routerSummary(content + menus, maxItems: maxItems, maxChars: maxChars)
+}
 
 /// When the first text of a reply arrived; it does so on the model's thread.
 private final class FirstTextClock: @unchecked Sendable {
@@ -1258,12 +1277,12 @@ func treeTextAnswer(
             "answer route: the tree carries \(totalChars) chars of labels, below the \(TREE_ANSWER_MIN_CHARS) needed to answer from text"
         )
     }
-    let summary = routerSummary(elements, maxItems: 200, maxChars: 3000)
+    let summary = answerSummary(elements)
     var prompt = "<|turn>system\n"
     prompt += "You answer one request about a screen from its element list.\n"
     prompt += "Screen: \(summary)\n"
     prompt += "Request: \(question)\n"
-    prompt += "Answer in at most 60 words of plain text. Nothing else.\n"
+    prompt += "Reply in 1-2 short sentences (at most 35 words) of plain text. Nothing else.\n"
     prompt += "<turn|>\n"
     let started = DispatchTime.now()
     let first = FirstTextClock()
