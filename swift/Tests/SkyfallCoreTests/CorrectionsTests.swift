@@ -104,4 +104,33 @@ import Testing
         #expect(lineSaying("export", in: lines, area: CGRect(x: 0, y: 0, width: 0.5, height: 1)) == nil)
         #expect(lineSaying("export", in: lines, area: CGRect(x: 0.5, y: 0, width: 0.5, height: 1)) != nil)
     }
+
+    @Test("Describing words are dropped only when they cannot change the target")
+    func safeDescriptorFallback() {
+        // Safe: "blue" and "icon" do not appear anywhere on screen, and "Search" is unique.
+        let searchScreen = [line("Search"), line("Cancel", y: 0.3)]
+        #expect(lineSaying("blue Search", in: searchScreen)?.text == "Search")
+        #expect(lineSaying("Search icon", in: searchScreen)?.text == "Search")
+
+        // Exact match always wins over stripped fallback.
+        let exactScreen = [line("Blue Search"), line("Search", y: 0.3)]
+        #expect(lineSaying("blue Search", in: exactScreen)?.text == "Blue Search")
+
+        // Unsafe: dropped word itself is on screen ("Dark" / "Large") — must return nil.
+        let themeScreen = [line("Theme"), line("Light", y: 0.3), line("Dark", y: 0.5)]
+        #expect(lineSaying("dark theme", in: themeScreen) == nil)
+
+        let pizzaScreen = [line("Pizza"), line("Small", y: 0.3), line("Medium", y: 0.5), line("Large", y: 0.7)]
+        #expect(lineSaying("large pizza", in: pizzaScreen) == nil)
+
+        // Unsafe: contrasting option word is on screen even if the target option is an icon.
+        let iconThemeScreen = [line("Theme"), line("Light", y: 0.3)]
+        #expect(lineSaying("dark theme", in: iconThemeScreen) == nil)
+
+        // Ambiguous stripped target or single-char remainder must return nil.
+        let duplicateSearch = [line("Search"), line("Search", y: 0.4)]
+        #expect(lineSaying("blue Search", in: duplicateSearch) == nil)
+        let singleLetter = [line("X")]
+        #expect(lineSaying("red X", in: singleLetter) == nil)
+    }
 }
