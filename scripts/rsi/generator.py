@@ -918,7 +918,6 @@ class GenerateSample:
 PAYLOAD_EXAMPLES: List[Tuple[str, str]] = [
     ("Reply to the invoice email and say I will pay on Friday", "I will pay on Friday"),
     ("Add buy oat milk to my reminders", "buy oat milk"),
-    ("Remind me to water the lawn", "water the lawn"),
     ("Create a new note that says pick up the parcel", "pick up the parcel"),
     ("Add a new event called team retro", "team retro"),
     ("Create a new folder called Taxes", "Taxes"),
@@ -968,6 +967,116 @@ def format_payload_prompt(goal: str) -> str:
         "Words:"
     )
     return f"<|turn>user\n{body}<turn|>\n<|turn>model\n"
+
+
+def generate_procedural_payload_pairs(n: int, seed: int) -> List[Tuple[str, str]]:
+    """Combinatorial procedural `goalPayload` extraction pairs covering all 12
+    general macOS typing phrasings (never repeating few-shot prompt examples).
+    """
+    rng = random.Random(seed)
+    people = ["Sarah", "Alex", "Dan", "Priya", "Liam", "Nora", "Carlos", "Maya", "Elena", "Owen", "Mom", "Claire"]
+    messages = [
+        "I arrived safely", "running ten minutes late", "see you at seven",
+        "thanks for sending the slides", "let us meet on Monday", "sounds good to me",
+        "please review the draft", "on my way home now", "can we reschedule to Thursday",
+        "I will send the invoice tonight", "happy birthday", "thanks looks great",
+        "call me when you are free", "booked the hotel already", "bringing coffee and pastries",
+    ]
+    reminders = [
+        "dentist at 3pm", "call the plumber tomorrow", "buy coffee beans and milk",
+        "buy cat food", "pick up dry cleaning", "renew library card", "book flu shot",
+        "pay electricity bill", "pack passport and charger", "order printer ink",
+        "milk and eggs", "bread and olive oil", "return package at post office",
+    ]
+    queries = [
+        "wifi password", "ergonomic keyboard", "bluetooth speakers", "crash report",
+        "urgent", "unread", "passport scan", "boarding pass", "tax receipt",
+        "sourdough bread recipe", "mechanical switches", "quarterly forecast",
+        "hotel confirmation", "parking permit", "bike repair shop",
+    ]
+    names = [
+        "Project Kickoff", "Annual Report", "Vacation Photos", "Dentist Appointment",
+        "Team Lunch", "Design Sync", "Q4 Budget", "Packing List", "Client Notes",
+        "Architecture Review", "Trip to Porto", "Receipt Archive", "Sprint Demo",
+    ]
+    places = ["my notes", "my email", "messages", "contacts", "issues", "downloads", "reminders"]
+    topics = ["budget", "contract", "flight", "invoice", "dark mode", "onboarding", "lease", "shipping"]
+    fields = ["city", "destination", "subject", "title", "recipient", "address", "company"]
+    field_vals = ["Lisbon", "Paris", "Berlin", "Porto", "Madrid", "Acme Corp", "Q3 Update", "North Wing"]
+
+    out: List[Tuple[str, str]] = []
+    for i in range(n):
+        kind = i % 14
+        if kind == 0:
+            x = rng.choice(reminders)
+            t = rng.choice([f"Add a reminder for {x}", f"Remind me to {x}", f"Put {x} on my reminders", f"Add {x} to my list"])
+            out.append((t, x))
+        elif kind == 1:
+            p, m = rng.choice(people), rng.choice(messages)
+            t = rng.choice([f"Text {p} that {m}", f"Message {p} saying {m}", f"Send a message to {p} with {m}", f"Write to {p} and say {m}"])
+            out.append((t, m))
+        elif kind == 2:
+            p, top, m = rng.choice(people), rng.choice(topics), rng.choice(messages)
+            t = rng.choice([f"Email {p} about the {top} and say {m}", f"Reply to {p} saying {m}", f"Draft an email saying {m}", f"Reply with {m}"])
+            out.append((t, m))
+        elif kind == 3:
+            pl, q = rng.choice(places), rng.choice(queries)
+            t = rng.choice([f"Search {pl} for {q}", f"Search for {q} in {pl}", f"Find {q} in {pl}", f"Look up {q}"])
+            out.append((t, q))
+        elif kind == 4:
+            q = rng.choice(queries)
+            t = rng.choice([f"Filter by {q}", f"Filter messages by {q}", f"Search for {q}"])
+            out.append((t, q))
+        elif kind == 5:
+            nm = rng.choice(names)
+            t = rng.choice([f"Create a folder for {nm}", f"Create a new folder called {nm}", f"Make a folder named {nm}", f"New folder for {nm}"])
+            out.append((t, nm))
+        elif kind == 6:
+            nm = rng.choice(names)
+            t = rng.choice([f"Create a note with the title {nm}", f"Make a new note called {nm}", f"Start a note named {nm}"])
+            out.append((t, nm))
+        elif kind == 7:
+            m = rng.choice(messages)
+            t = rng.choice([f"Write a note with the text {m}", f"Create a new note that says {m}", f"New note saying {m}"])
+            out.append((t, m))
+        elif kind == 8:
+            nm = rng.choice(names)
+            t = rng.choice([f"Add an event for {nm}", f"Add a new event called {nm}", f"Schedule a meeting called {nm}", f"Create a calendar event for {nm}"])
+            out.append((t, nm))
+        elif kind == 9:
+            v, f = rng.choice(field_vals), rng.choice(fields)
+            t = rng.choice([f"Enter {v} in the {f} field", f"Put {v} in the {f} box", f"Fill in {f} with {v}"])
+            out.append((t, v))
+        elif kind == 10:
+            m = rng.choice(messages)
+            t = rng.choice([f"Type {m} and press enter", f"Write {m} and send it", f"Say {m}"])
+            out.append((t, m))
+        elif kind == 11:
+            nm = rng.choice(names)
+            t = rng.choice([f"Rename the file to {nm}", f"Rename this document to {nm}"])
+            out.append((t, nm))
+        elif kind == 12:
+            # Explicit negative ("none") contrastives so the model never hallucinates payloads on non-typing requests
+            top, nm = rng.choice(topics), rng.choice(names)
+            t = rng.choice([
+                f"Open the note about {top}",
+                f"Archive the {top} email",
+                f"Delete the {nm} folder",
+                f"Reply to the {top} email",
+                f"Mark the {top} reminder as completed",
+                f"Open the settings window",
+            ])
+            out.append((t, "none"))
+        else:
+            pl, top = rng.choice(places), rng.choice(topics)
+            t = rng.choice([
+                f"Check the weather in {rng.choice(field_vals[:5])}",
+                f"Switch to {pl}",
+                f"Scroll down to see {top}",
+                f"Move the {top} file to the trash",
+            ])
+            out.append((t, "none"))
+    return out
 
 
 def generate_aux_tasks(n_verify: int, n_gen: int, seed: int) -> Tuple[List[VerifySample], List[GenerateSample]]:
@@ -1027,32 +1136,25 @@ def generate_aux_tasks(n_verify: int, n_gen: int, seed: int) -> Tuple[List[Verif
         ("Calculator", "Open a calculator"),
     ]
     gen_samples: List[GenerateSample] = []
-    # Mix payload extraction + routePrompt open-app replies (explicit + indirect app implications)
-    for i in range(n_gen):
-        if i % 3 == 0:
-            req, ans = rng.choice(PAYLOAD_EXAMPLES)
-            gen_samples.append(GenerateSample(prompt=format_payload_prompt(req), completion=ans))
-        elif i % 3 == 1:
+    # 70% fresh combinatorial payload extraction + 30% routePrompt open-app replies
+    n_payload = max(1, int(n_gen * 0.7))
+    payload_pairs = generate_procedural_payload_pairs(n_payload, seed=seed + 101)
+    for req, ans in payload_pairs:
+        gen_samples.append(GenerateSample(prompt=format_payload_prompt(req), completion=ans))
+    for i in range(max(0, n_gen - n_payload)):
+        if i % 2 == 0:
             app_name, req = rng.choice(AUX_OPEN_APP_EXAMPLES)
-            prompt = (
-                "<|turn>system\n"
-                "You answer one Skyfall request with one short line.\n"
-                f"Request: {req}\n"
-                "Reply with one name: the name of the app to open. Nothing else.\n"
-                "<turn|>\n<|turn>model\n"
-            )
-            gen_samples.append(GenerateSample(prompt=prompt, completion=app_name))
         else:
             app_name, phrases = rng.choice(OPEN_APP_TEMPLATES)
             req = rng.choice(phrases)
-            prompt = (
-                "<|turn>system\n"
-                "You answer one Skyfall request with one short line.\n"
-                f"Request: {req}\n"
-                "Reply with one name: the name of the app to open. Nothing else.\n"
-                "<turn|>\n<|turn>model\n"
-            )
-            gen_samples.append(GenerateSample(prompt=prompt, completion=app_name))
+        prompt = (
+            "<|turn>system\n"
+            "You answer one Skyfall request with one short line.\n"
+            f"Request: {req}\n"
+            "Reply with one name: the name of the app to open. Nothing else.\n"
+            "<turn|>\n<|turn>model\n"
+        )
+        gen_samples.append(GenerateSample(prompt=prompt, completion=app_name))
 
     return verify_samples, gen_samples
 

@@ -17,6 +17,7 @@ import mlx.core as mx
 import mlx.nn as nn
 import mlx.optimizers as optim
 from mlx.utils import tree_flatten, tree_map, tree_unflatten
+from mlx_lm import generate as mlx_generate
 from mlx_lm.models.cache import make_prompt_cache
 from mlx_lm.models.gemma4_text import logit_softcap
 from mlx_lm.tuner.trainer import grad_checkpoint
@@ -34,6 +35,7 @@ from generator import (
     format_fused_suffix,
     format_native_decide_prefix,
     format_native_decide_prompt,
+    format_payload_prompt,
     fused_to_native_target,
     shuffle_sample,
 )
@@ -600,6 +602,27 @@ def evaluate_native_from_stems(
         "brier": round(brier, 4),
         "composite": round(composite, 4),
     }
+
+
+def evaluate_payload_exact(
+    model,
+    tokenizer,
+    pairs: Sequence[Tuple[str, str]],
+) -> Dict:
+    """Fast exact-match evaluation of `goalPayload` extraction (`NextStep.swift` parity)."""
+    model.eval()
+    ok = 0
+    for req, expected in pairs:
+        prompt = format_payload_prompt(req)
+        out = mlx_generate(model, tokenizer, prompt=prompt, max_tokens=24, verbose=False).strip()
+        for marker in ("<turn|>", "<|turn>"):
+            if marker in out:
+                out = out.split(marker, 1)[0].strip()
+        line = out.splitlines()[0].strip("\"\u201c\u201d'. ") if out else ""
+        if line.lower() == expected.lower():
+            ok += 1
+    acc = ok / max(1, len(pairs))
+    return {"n": len(pairs), "ok": ok, "acc": round(acc, 4)}
 
 
 def benchmark_cached_fused_latency(
