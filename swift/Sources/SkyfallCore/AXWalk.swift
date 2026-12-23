@@ -142,7 +142,12 @@ private func firstLabel(_ attrs: [String: CFTypeRef], _ attributes: [String]) ->
 /// Read one element's attributes; nil when it has no role, no label, or no
 /// frame (matching `ax::read_element`).
 func readElement(_ element: AXUIElement) -> RawElement? {
-    let attrs = axCopyAttributes(element, walkAttributes)
+    readElement(attrs: axCopyAttributes(element, walkAttributes))
+}
+
+/// Read one element from an already-fetched attribute dictionary; nil when it
+/// has no role, no label, or no frame (matching `ax::read_element`).
+func readElement(attrs: [String: CFTypeRef]) -> RawElement? {
     guard let role = cfToString(attrs["AXRole"]) else { return nil }
     let subrole = cfToString(attrs["AXSubrole"])
     let secure = isSecureField(role: role, subrole: subrole)
@@ -199,8 +204,9 @@ func lineLabel(
 
 /// A switch in a settings form. System Settings gives its switches no label:
 /// the name is a text of its own, drawn before the switch.
-private func formSwitch(_ element: AXUIElement, before siblings: ArraySlice<AXUIElement>) -> RawElement? {
-    let attrs = axCopyAttributes(element, walkAttributes)
+private func formSwitch(
+    _ element: AXUIElement, attrs: [String: CFTypeRef], before siblings: ArraySlice<AXUIElement>
+) -> RawElement? {
     let role = cfToString(attrs["AXRole"]) ?? "", subrole = cfToString(attrs["AXSubrole"])
     guard let on = switchState(role: role, subrole: subrole, value: attrs["AXValue"]),
         let position = axPoint(attrs["AXPosition"]), let size = axSize(attrs["AXSize"]),
@@ -314,9 +320,12 @@ private let dialogContentRoles: Set<String> = [
 ]
 
 /// The title and message of a dialog; nil when `element` is not one.
-private func dialogText(_ element: AXUIElement, role: String) -> String? {
+private func dialogText(
+    _ element: AXUIElement, role: String, subrole knownSubrole: String? = nil, subroleKnown: Bool = false
+) -> String? {
     if role != "AXSheet" {
-        guard let subrole = cfToString(axCopyAttribute(element, "AXSubrole").0), dialogSubroles.contains(subrole)
+        let subrole = subroleKnown ? knownSubrole : cfToString(axCopyAttribute(element, "AXSubrole").0)
+        guard let subrole, dialogSubroles.contains(subrole)
         else { return nil }
     }
     var texts: [String] = []
@@ -375,65 +384,85 @@ private final class Walk {
     /// The text of the dialog being walked.
     private var dialog: String?
 
-    func walk(_ element: AXUIElement, _ depth: Int, before siblings: ArraySlice<AXUIElement> = []) {
+    func walk(
+        _ element: AXUIElement, _ depth: Int, before siblings: ArraySlice<AXUIElement> = [],
+        prefetchedAttrs: [String: CFTypeRef]? = nil
+    ) {
         if budgetExpired || elements.count >= maxElements || depth > maxDepth { return }
 
-        // Quick role check before reading all attributes: some roles are
-        // never actionable, so we can skip the expensive attribute read.
-        let (roleValue, roleCode) = axCopyAttribute(element, "AXRole")
-        let role = roleCode == 0 ? roleValue.flatMap(cfToString) : nil
+        // Batch all walk attributes in a single AX IPC round trip per node
+        // (reusing prefetched attributes for reordered AXWindow children).
+        let attrs = prefetchedAttrs ?? axCopyAttributes(element, walkAttributes)
+        let role = cfToString(attrs["AXRole"])
+        let subrole = cfToString(attrs["AXSubrole"])
+        let size = axSize(attrs["AXSize"])
         let outerArea = area
         let outerDialog = dialog
         defer { (area, dialog) = (outerArea, outerDialog) }
-        if let role, dialogRoles.contains(role), let text = dialogText(element, role: role) { dialog = text }
+        if let role, dialogRoles.contains(role),
+            let text = dialogText(element, role: role, subrole: subrole, subroleKnown: true) {
+            dialog = text
+        }
         if role == "AXScrollArea" { area = scrollArea(element) ?? outerArea }
         if role == "AXWebArea", webArea == nil { webArea = AXRef(element) }
-        if let role, nonActionableRoles.contains(role),
-            !(pressableCheckRoles.contains(role) && supportsPress(element)) {
-            // Still walk children of groups/containers.
-            walkChildren(element, depth: depth, role: role)
+        if let role, nonActionableRoles.contains(role) {
+            // Skip AXUIElementCopyActionNames on pure containers and on
+            // pressable-check nodes that lack a label or positive frame.
+            if pressableCheckRoles.contains(role), let raw = readElement(attrs: attrs), supportsPress(element) {
+                if append(raw, element: element) { return }
+            }
+            walkChildren(element, depth: depth, role: role, size: size)
             return
         }
 
-        let raw = readElement(element) ?? (role == "AXRow" ? rowElement(element) : nil)
-            ?? (role == "AXCheckBox" || role == "AXSwitch" ? formSwitch(element, before: siblings) : nil)
-        if let raw {
-            let key = ElementKey(from: raw)
-            if !seen.contains(key) {
-                seen.insert(key)
-                let id = elements.count < maxModelIds
-                    ? elementIds()[elements.count]
-                    : String(elements.count)
-                var found = Element(
-                    id: id,
-                    role: raw.role,
-                    label: raw.label,
-                    x: raw.position?.x ?? 0,
-                    y: raw.position?.y ?? 0,
-                    width: raw.size?.width ?? 0,
-                    height: raw.size?.height ?? 0,
-                    enabled: raw.enabled ?? true,
-                    ref: AXRef(element)
-                )
-                found.on = raw.on
-                found.area = area
-                found.dialog = dialog
-                elements.append(found)
-                if elements.count >= maxElements { return }
-            }
-        }
+        let raw = readElement(attrs: attrs) ?? (role == "AXRow" ? rowElement(element) : nil)
+            ?? (role == "AXCheckBox" || role == "AXSwitch" ? formSwitch(element, attrs: attrs, before: siblings) : nil)
+        if let raw, append(raw, element: element) { return }
 
-        walkChildren(element, depth: depth, role: role)
+        walkChildren(element, depth: depth, role: role, size: size)
     }
 
-    private func walkChildren(_ element: AXUIElement, depth: Int, role: String?) {
+    /// Record a raw element if unseen; returns `true` when `maxElements` is reached.
+    private func append(_ raw: RawElement, element: AXUIElement) -> Bool {
+        let key = ElementKey(from: raw)
+        guard !seen.contains(key) else { return false }
+        seen.insert(key)
+        let ids = elementIds()
+        let id = elements.count < maxModelIds
+            ? ids[elements.count]
+            : String(elements.count)
+        var found = Element(
+            id: id,
+            role: raw.role,
+            label: raw.label,
+            x: raw.position?.x ?? 0,
+            y: raw.position?.y ?? 0,
+            width: raw.size?.width ?? 0,
+            height: raw.size?.height ?? 0,
+            enabled: raw.enabled ?? true,
+            ref: AXRef(element)
+        )
+        found.on = raw.on
+        found.area = area
+        found.dialog = dialog
+        elements.append(found)
+        return elements.count >= maxElements
+    }
+
+    private struct WalkChild {
+        let element: AXUIElement
+        let prefetchedAttrs: [String: CFTypeRef]?
+    }
+
+    private func walkChildren(_ element: AXUIElement, depth: Int, role: String?, size: (Double, Double)?) {
         if DispatchTime.now().uptimeNanoseconds / 1_000_000 >= Int64(walkStartedMs) + Int64(walkBudgetMs) {
             budgetExpired = true
             return
         }
-        let all = children(of: element, role: role)
+        let all = children(of: element, role: role, size: size)
+        let refs = all.map(\.element)
         for (index, child) in all.enumerated() {
-            walk(child, depth + 1, before: all[..<index])
+            walk(child.element, depth + 1, before: refs[..<index], prefetchedAttrs: child.prefetchedAttrs)
         }
     }
 
@@ -445,8 +474,8 @@ private final class Walk {
     /// - a closed menu (0×0) contributes nothing - its items are off screen;
     /// - a window walks its toolbar first, so the main commands survive any
     ///   budget the content exhausts.
-    private func children(of element: AXUIElement, role: String?) -> [AXUIElement] {
-        if role == "AXMenu", let size = axSize(axCopyAttribute(element, "AXSize").0),
+    private func children(of element: AXUIElement, role: String?, size: (Double, Double)?) -> [WalkChild] {
+        if role == "AXMenu", let size = size ?? axSize(axCopyAttribute(element, "AXSize").0),
             size.0 <= 0 || size.1 <= 0 {
             return []
         }
@@ -454,7 +483,7 @@ private final class Walk {
             let (rowsValue, rowsCode) = axCopyAttribute(element, "AXVisibleRows")
             if rowsCode == 0, let rowsValue {
                 let rows = cfArrayElements(rowsValue).compactMap(axElement(of:))
-                if !rows.isEmpty { return rows }
+                if !rows.isEmpty { return rows.map { WalkChild(element: $0, prefetchedAttrs: nil) } }
             }
         }
         let (childrenValue, childrenCode) = axCopyAttribute(element, "AXChildren")
@@ -462,12 +491,17 @@ private final class Walk {
         var children = cfArrayElements(childrenValue).compactMap(axElement(of:))
         if children.isEmpty, let single = axElement(of: childrenValue) { children = [single] }
         if role == "AXWindow" {
-            let toolbars = children.filter { cfToString(axCopyAttribute($0, "AXRole").0) == "AXToolbar" }
-            if !toolbars.isEmpty {
-                children = toolbars + children.filter { child in !toolbars.contains { CFEqual($0, child) } }
+            let tagged = children.map { child in
+                WalkChild(element: child, prefetchedAttrs: axCopyAttributes(child, walkAttributes))
             }
+            let toolbars = tagged.filter { cfToString($0.prefetchedAttrs?["AXRole"]) == "AXToolbar" }
+            if !toolbars.isEmpty {
+                let rest = tagged.filter { cfToString($0.prefetchedAttrs?["AXRole"]) != "AXToolbar" }
+                return toolbars + rest
+            }
+            return tagged
         }
-        return children
+        return children.map { WalkChild(element: $0, prefetchedAttrs: nil) }
     }
 }
 
