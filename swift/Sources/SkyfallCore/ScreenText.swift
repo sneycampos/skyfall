@@ -64,32 +64,12 @@ private let cachedRecognitionLanguages: [String] = {
     return preferred.contains("en-US") ? preferred : preferred + ["en-US"]
 }()
 
-/// Visual and generic UI descriptors that may be dropped on the fallback pass
-/// of `lineSaying` only when dropping them cannot change the intended target.
-private let visualDescriptors: Set<String> = [
-    // Colors
+/// Leading colour words that may be dropped on the fallback pass of
+/// `lineSaying` only when no colour word appears anywhere in the visible lines.
+private let colorWords: Set<String> = [
     "blue", "red", "green", "yellow", "orange", "purple", "pink",
-    "black", "white", "gray", "grey", "dark", "light", "silver", "teal", "cyan",
-    // Size / shape / prominence
-    "big", "large", "small", "tiny", "round", "rounded", "square", "circular",
-    "primary", "secondary",
-    // Generic UI nouns
-    "icon", "box", "menu", "item", "option", "control", "label", "text",
-    "bar", "chip", "badge", "arrow", "link", "btn",
-]
-
-/// Contrasting option words: if a dropped descriptor has a sibling/opposite
-/// visible on screen (e.g. "Light" while dropping "dark", or "Small"/"Medium"
-/// while dropping "large"), do not drop it.
-private let descriptorContrasts: [String: Set<String>] = [
-    "dark": ["light"],
-    "light": ["dark"],
-    "large": ["small", "tiny", "medium"],
-    "big": ["small", "tiny", "medium"],
-    "small": ["large", "big", "medium"],
-    "tiny": ["large", "big", "medium"],
-    "primary": ["secondary"],
-    "secondary": ["primary"],
+    "black", "white", "gray", "grey", "dark", "light", "brown",
+    "silver", "gold", "teal", "cyan",
 ]
 
 /// Every line of text on the image; empty when it cannot be read in time. That
@@ -122,9 +102,9 @@ private func recognizeLines(_ data: Data) -> [ScreenLine] {
 
 /// The one line that says `phrase` and nothing else, inside `area` when given
 /// (0 to 1, like the lines). Exact word matches take priority; if none match,
-/// visual/UI descriptors may be dropped only when neither a dropped word nor
-/// a contrasting option word appears anywhere on screen, at least two characters
-/// remain, and exactly one line matches. Returns nil when ambiguous.
+/// leading colour words may be dropped only when no colour word appears
+/// anywhere in `area`, at least two characters remain, and exactly one line
+/// matches. Everything else returns nil for the vision model.
 public func lineSaying(_ phrase: String, in lines: [ScreenLine], area: CGRect? = nil) -> ScreenLine? {
     let wanted = words(phrase)
     guard wanted.joined().count > 1 else { return nil }
@@ -137,17 +117,11 @@ public func lineSaying(_ phrase: String, in lines: [ScreenLine], area: CGRect? =
         return exactMatches.count == 1 ? exactMatches[0] : nil
     }
 
-    let dropped = wanted.filter { visualDescriptors.contains($0) }
-    let stripped = wanted.filter { !visualDescriptors.contains($0) }
-    guard !dropped.isEmpty, stripped.joined().count > 1 else { return nil }
+    let stripped = Array(wanted.drop(while: { colorWords.contains($0) }))
+    guard stripped.count < wanted.count, stripped.joined().count > 1 else { return nil }
 
     let screenWords = Set(inArea.flatMap { words($0.text) })
-    for word in dropped {
-        if screenWords.contains(word) { return nil }
-        if let contrasts = descriptorContrasts[word], !screenWords.isDisjoint(with: contrasts) {
-            return nil
-        }
-    }
+    guard screenWords.isDisjoint(with: colorWords) else { return nil }
 
     let strippedMatches = inArea.filter { words($0.text) == stripped }
     return strippedMatches.count == 1 ? strippedMatches[0] : nil
