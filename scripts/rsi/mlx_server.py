@@ -182,14 +182,17 @@ class MlxEngine:
         # is properly aggregated into `none` instead of being masked out and
         # forcing a hallucinated element click.
         n_el = min(len(elements), len(ELEMENT_IDS))
-        # Avoid leaking a stale app name from a prior prepare_router when the
-        # element list has changed (e.g., after switching apps in multi-step).
-        app_for_decide = self.last_app if (slot == "base" and elements[:n_el] == self.last_elements[:n_el]) else "macOS"
+        # Preserve frontmost app for multi-step decides within the same app;
+        # only fall back to "macOS" for shortcut lists.
+        app_for_decide = "macOS" if slot == "shortcut" else self.last_app
         prefix = format_fused_prefix(app_for_decide, elements[:n_el])
         base_cache, prefill_ms = self._get_or_prefill(slot, prefix)
+        # Aggregate absent/impossible mass (`0=none`, `6=decline`) into `none`
+        # without letting `open`/`scroll`/`answer`/`ask` steal clicks from
+        # visible controls (e.g. "turn off Bluetooth" on AXRow "Bluetooth").
         non_click_digits = [
             len(ELEMENT_IDS) + offset
-            for offset in (0, 3, 4, 5, 6, 7)  # 0=none, 3=scroll, 4=open, 5=answer, 6=decline, 7=ask
+            for offset in (0, 6)  # 0=none, 6=decline
         ]
         valid_idx = list(range(n_el)) + non_click_digits
         valid_mx = mx.array(valid_idx, dtype=mx.int32)
